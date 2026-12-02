@@ -108,6 +108,53 @@ async function submitInquiry(env,payload,data) {
   return {ok:true};
 }
 // Read-only diagnostics. Only the Firebase administrator can request these checks.
+async function linkApplicantDiscord(env,request) {
+ const d=await request.json();
+ if(!d||typeof d.id!=="string"||!/^[A-Za-z0-9_-]{1,200}$/.test(d.id)||typeof d.discordId!=="string"||!/^\d{17,20}$/.test(d.discordId)||!["preview","confirm"].includes(d.action))return {error:"Enter a valid Discord user ID.",status:400};
+ const root="https://firestore.googleapis.com/v1/projects/stucklevel75/databases/(default)/documents";
+ const headers={Authorization:"Bearer "+await firebaseToken(env),"Content-Type":"application/json"};
+ const path=root+"/applications/"+encodeURIComponent(d.id);
+ const read=await fetch(path,{headers,signal:AbortSignal.timeout(12000)});
+ if(read.status===404)return {error:"Application not found.",status:404};
+ if(!read.ok)throw Error("Application lookup failed");
+ const record=await read.json(),f=record.fields||{};
+ if(f.businessId?.stringValue!=="digital-den")return {error:"Application not found.",status:404};
+ if(f.discordId?.stringValue)return {error:"This application already has a linked Discord account.",status:409};
+ if(f.notificationStatus?.stringValue==="sending")return {error:"A decision is being processed. Refresh and try again.",status:409};
+ if(!env.DISCORD_BOT_TOKEN) return {error:"Discord bot is not configured.",status:503};
+ const memberResponse=await fetch("https://discord.com/api/v10/guilds/"+env.DISCORD_GUILD_ID+"/members/"+d.discordId,{headers:{Authorization:"Bot "+env.DISCORD_BOT_TOKEN},signal:AbortSignal.timeout(12000)});
+ if(memberResponse.status===404)return {error:"This user is not a member of the Digital Den Discord server.",status:404};
+ if(!memberResponse.ok)return {error:"Discord membership check failed. Try again later.",status:502};
+ const member=await memberResponse.json(),user=member.user;
+ if(!user||user.id!==d.discordId||user.bot||user.system||typeof user.username!=="string")return {error:"This account cannot be linked to an applicant.",status:400};
+ const profile={discordId:user.id,username:user.username,displayName:member.nick||user.global_name||user.username};
+ // Detect existing links before preview and again before confirmation.
+ const query=await fetch(root+":runQuery",{method:"POST",headers,signal:AbortSignal.timeout(12000),body:JSON.stringify({structuredQuery:{from:[{collectionId:"applications"}],where:{fieldFilter:{field:{fieldPath:"discordId"},op:"EQUAL",value:fv(user.id)}}}})});
+ if(!query.ok)throw Error("Duplicate link check failed");
+ const matches=await query.json();
+ if(matches.some(row=>row.document?.fields?.businessId?.stringValue==="digital-den"&&row.document.name!==record.name))return {error:"This Discord account is already linked to another Digital Den application.",status:409};
+ if(d.action==="preview"){
+  const proof=await signPayload(env.SESSION_SIGNING_SECRET,{aud:"dd-manual-link",applicationId:d.id,discordId:user.id,username:user.username,version:record.updateTime,exp:Date.now()+120000});
+  return {ok:true,profile,proof};
+ }
+ const [body,sig,...rest]=typeof d.proof==="string"&&d.proof.length<4000?d.proof.split("."):[];
+ if(!body||!sig||rest.length)return {error:"Preview the Discord account again.",status:400};
+ const expected=await hmac(env.SESSION_SIGNING_SECRET,body);
+ let diff=sig.length^expected.length;for(let i=0;i<expected.length;i++)diff|=expected.charCodeAt(i)^(sig.charCodeAt(i)||0);
+ if(diff)return {error:"Invalid confirmation. Preview again.",status:400};
+ let proof;try{proof=JSON.parse(new TextDecoder().decode(unb64url(body)))}catch{return {error:"Invalid confirmation.",status:400}}
+ if(proof.aud!=="dd-manual-link"||proof.applicationId!==d.id||proof.discordId!==user.id||proof.username!==user.username||proof.version!==record.updateTime||proof.exp<=Date.now())return {error:"The application or Discord account changed, or confirmation expired. Preview again.",status:409};
+ const fields={discordId:fv(user.id),discordUsername:fv(user.username),discordVerified:fv(true),discordVerificationMethod:fv("manual"),discordLinkedBy:fv("Bm2XwQBXXEePFaaMfLs5K5ck0HB2"),discordLinkedAt:{timestampValue:new Date().toISOString()}};
+ // A create-only reservation prevents two manual links racing for the same account.
+ const reservation=root+"/digitalDenDiscordLinks/"+user.id;
+ const commit=await fetch(root+":commit",{method:"POST",headers,signal:AbortSignal.timeout(12000),body:JSON.stringify({writes:[
+ {update:{name:reservation.slice("https://firestore.googleapis.com/v1/".length),fields:{applicationId:fv(d.id)}},currentDocument:{exists:false}},
+ {update:{name:record.name,fields},updateMask:{fieldPaths:Object.keys(fields)},currentDocument:{updateTime:record.updateTime}}
+ ]})});
+ if(!commit.ok){if([400,409,412].includes(commit.status))return {error:"The account is already reserved or the application changed. Refresh before retrying.",status:409};throw Error("Could not save Discord link")}
+ return {ok:true,profile};
+}
+
 async function applicationDecision(env,request) {
  const d=await request.json();
  if(typeof d.id!=="string"||! /^[A-Za-z0-9_-]{1,200}$/.test(d.id)||!["accepted","denied"].includes(d.status)||typeof d.message!=="string"||!d.message.trim()||d.message.length>1900)return {error:"Invalid decision or message",status:400};
@@ -333,10 +380,17 @@ export default {
  async fetch(request,env) {
   const url=new URL(request.url),origin=request.headers.get("Origin");
   const cors={"Access-Control-Allow-Origin":ORIGIN,"Vary":"Origin","Access-Control-Allow-Methods":"GET, POST, PATCH, DELETE, OPTIONS","Access-Control-Allow-Headers":"Content-Type, Authorization"};
-  if((["/submit","/contact","/admin/bot-check","/admin/application-decision"].includes(url.pathname)||url.pathname.startsWith("/admin/announcements")||url.pathname==="/admin/restock-panel")&&request.method==="OPTIONS")return new Response(null,{status:204,headers:cors});
+  if((["/submit","/contact","/admin/bot-check","/admin/application-decision","/admin/application-link"].includes(url.pathname)||url.pathname.startsWith("/admin/announcements")||url.pathname==="/admin/restock-panel")&&request.method==="OPTIONS")return new Response(null,{status:204,headers:cors});
   if(url.pathname==="/discord/interactions"&&request.method==="POST")return restockInteraction(request,env);
   if(url.pathname==="/")return new Response("Digital Den Discord verification service is running.");
   if(!env.DISCORD_CLIENT_ID||!env.DISCORD_CLIENT_SECRET||!env.DISCORD_GUILD_ID||!env.SESSION_SIGNING_SECRET||!env.FIREBASE_SERVICE_ACCOUNT)return json({error:"Service not configured"},503);
+  if(url.pathname==="/admin/application-link"&&request.method==="POST"){
+   if(origin!==ORIGIN)return json({error:"Invalid origin"},403,cors);
+   const authorization=request.headers.get("Authorization")||"";
+   if(!authorization.startsWith("Bearer ")||!await verifyAdminToken(env,authorization.slice(7)))return json({error:"Administrator access required"},403,cors);
+   if(Number(request.headers.get("Content-Length")||0)>6000)return json({error:"Request too large"},413,cors);
+   try{const result=await linkApplicantDiscord(env,request);return json(result,result.status||200,cors)}catch(e){console.error("Manual applicant link",e.message);return json({error:"Could not check or link the account. Refresh before retrying."},502,cors)}
+  }
   if(url.pathname==="/admin/application-decision"&&request.method==="POST"){
    if(origin!==ORIGIN)return json({error:"Invalid origin"},403,cors);
    const authorization=request.headers.get("Authorization")||"";
