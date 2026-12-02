@@ -431,6 +431,7 @@ async function setupLOA(env){
  let role=existing[0];if(role&&(role.managed||role.permissions!=="0"))throw Error("Existing LOA role requires review");
  if(!role)role=await api(base+"/roles","POST",{name:"📅 LOA",color:15105570,permissions:"0",mentionable:false,hoist:false});
  if(role.name!=="📅 LOA"||role.color!==15105570)role=await api(base+"/roles/"+role.id,"PATCH",{name:"📅 LOA",color:15105570});
+ if(trainee.length===1&&!trainee[0].managed&&trainee[0].name!=="📚 Trainee")await api(base+"/roles/"+trainee[0].id,"PATCH",{name:"📚 Trainee"});
  return {ok:true,channelId:channel.id,roleId:role.id};
 }
 async function postRestockPanel(env) {
