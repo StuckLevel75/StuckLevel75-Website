@@ -47,7 +47,26 @@ async function firebaseToken(env) {
   const data=await resp.json();cachedAuth={value:data.access_token,exp:Date.now()+(data.expires_in||3600)*1000};return cachedAuth.value;
 }
 const fv = v => typeof v==="string"?{stringValue:v}:typeof v==="boolean"?{booleanValue:v}:Array.isArray(v)?{arrayValue:{values:v.map(fv)}}:v&&typeof v==="object"?{mapValue:{fields:Object.fromEntries(Object.entries(v).map(([k,val])=>[k,fv(val)]))}}:{nullValue:null};
-async function submit(env,payload,data) {
+async function sendApplicationReceipt(env,path,discordId,headers) {
+ let status="failed";
+ try {
+  if(!env.DISCORD_BOT_TOKEN)throw Error("Bot token missing");
+  const send=async(endpoint,body)=>{
+   const response=await fetch("https://discord.com/api/v10"+endpoint,{method:"POST",signal:AbortSignal.timeout(5000),headers:{Authorization:"Bot "+env.DISCORD_BOT_TOKEN,"Content-Type":"application/json"},body:JSON.stringify(body)});
+   if(!response.ok)throw Error("Discord HTTP "+response.status);
+   return response.json();
+  };
+  const dm=await send("/users/@me/channels",{recipient_id:discordId});
+  await send("/channels/"+dm.id+"/messages",{content:"**Application Received**\n\nThank you for applying to Remington's Digital Den! We have received your application, and our management team will review it.\n\nYou will receive another message once a decision has been made. We appreciate your interest in joining our team!",allowed_mentions:{parse:[]}});
+  status="sent";
+ }catch(e){console.error("Application receipt DM",e.message)}
+ try {
+  const saved=await fetch(path+"?updateMask.fieldPaths=receiptStatus",{method:"PATCH",signal:AbortSignal.timeout(5000),headers:{...headers,"Content-Type":"application/json"},body:JSON.stringify({fields:{receiptStatus:fv(status)}})});
+  if(!saved.ok)console.error("Receipt status save failed",saved.status);
+ }catch(e){console.error("Receipt status save failed",e.message)}
+}
+
+async function submit(env,payload,data,ctx) {
   const sa=JSON.parse(env.FIREBASE_SERVICE_ACCOUNT),project=sa.project_id;
   if(project!=="stucklevel75")throw Error("Firebase project mismatch");
   const access=await firebaseToken(env);
@@ -59,13 +78,14 @@ async function submit(env,payload,data) {
   if(record.fields?.hiringOpen?.booleanValue!==true||record.fields?.status?.stringValue==="past")return {error:"Applications are closed",status:403};
   if(!payload&&record.fields?.discordVerificationRequired?.booleanValue!==false)return {error:"Discord verification expired. Please verify again.",status:403};
   const name=payload?"digital-den_discord_"+payload.discordId:"digital-den_unverified_"+crypto.randomUUID();
-  const values={businessId:"digital-den",applicantUid:payload?"discord:"+payload.discordId:"unverified:"+name,discordId:payload?.discordId||"",discordUsername:payload?.username||"",discordVerified:!!payload,name:data.name,contact:data.contact,experience:data.experience,reason:data.reason,availability:data.availability,extraAnswers:data.extraAnswers,status:"pending"};
+  const values={businessId:"digital-den",applicantUid:payload?"discord:"+payload.discordId:"unverified:"+name,discordId:payload?.discordId||"",discordUsername:payload?.username||"",discordVerified:!!payload,name:data.name,contact:data.contact,experience:data.experience,reason:data.reason,availability:data.availability,extraAnswers:data.extraAnswers,status:"pending",receiptStatus:payload?"sending":"awaiting_link"};
   const fields=Object.fromEntries(Object.entries(values).map(([k,v])=>[k,fv(v)]));
   fields.createdAt={timestampValue:new Date().toISOString()};
   // Firestore createDocument fails with ALREADY_EXISTS, preventing duplicate submissions.
   const response=await fetch(root+"/applications?documentId="+encodeURIComponent(name),{method:"POST",headers:{...headers,"Content-Type":"application/json"},body:JSON.stringify({fields})});
   if(response.status===409)return {error:"You have already applied.",status:409};
   if(!response.ok)throw Error("Could not save application");
+  if(payload)ctx.waitUntil(sendApplicationReceipt(env,root+"/applications/"+encodeURIComponent(name),payload.discordId,headers));
   return {ok:true};
 }
 function validate(d) {
@@ -108,7 +128,7 @@ async function submitInquiry(env,payload,data) {
   return {ok:true};
 }
 // Read-only diagnostics. Only the Firebase administrator can request these checks.
-async function linkApplicantDiscord(env,request) {
+async function linkApplicantDiscord(env,request,ctx) {
  const d=await request.json();
  if(!d||typeof d.id!=="string"||!/^[A-Za-z0-9_-]{1,200}$/.test(d.id)||typeof d.discordId!=="string"||!/^\d{17,20}$/.test(d.discordId)||!["preview","confirm"].includes(d.action))return {error:"Enter a valid Discord user ID.",status:400};
  const root="https://firestore.googleapis.com/v1/projects/stucklevel75/databases/(default)/documents";
@@ -144,7 +164,8 @@ async function linkApplicantDiscord(env,request) {
  if(diff)return {error:"Invalid confirmation. Preview again.",status:400};
  let proof;try{proof=JSON.parse(new TextDecoder().decode(unb64url(body)))}catch{return {error:"Invalid confirmation.",status:400}}
  if(proof.aud!=="dd-manual-link"||proof.applicationId!==d.id||proof.discordId!==user.id||proof.username!==user.username||proof.version!==record.updateTime||proof.exp<=Date.now())return {error:"The application or Discord account changed, or confirmation expired. Preview again.",status:409};
- const fields={discordId:fv(user.id),discordUsername:fv(user.username),discordVerified:fv(true),discordVerificationMethod:fv("manual"),discordLinkedBy:fv("Bm2XwQBXXEePFaaMfLs5K5ck0HB2"),discordLinkedAt:{timestampValue:new Date().toISOString()}};
+ const sendReceipt=(f.status?.stringValue||"pending")==="pending"&&f.receiptStatus?.stringValue!=="sent";
+ const fields={...(sendReceipt?{receiptStatus:fv("sending")}:{receiptStatus:fv(f.receiptStatus?.stringValue||"not_sent")}),discordId:fv(user.id),discordUsername:fv(user.username),discordVerified:fv(true),discordVerificationMethod:fv("manual"),discordLinkedBy:fv("Bm2XwQBXXEePFaaMfLs5K5ck0HB2"),discordLinkedAt:{timestampValue:new Date().toISOString()}};
  // A create-only reservation prevents two manual links racing for the same account.
  const reservation=root+"/digitalDenDiscordLinks/"+user.id;
  const commit=await fetch(root+":commit",{method:"POST",headers,signal:AbortSignal.timeout(12000),body:JSON.stringify({writes:[
@@ -152,6 +173,7 @@ async function linkApplicantDiscord(env,request) {
  {update:{name:record.name,fields},updateMask:{fieldPaths:Object.keys(fields)},currentDocument:{updateTime:record.updateTime}}
  ]})});
  if(!commit.ok){if([400,409,412].includes(commit.status))return {error:"The account is already reserved or the application changed. Refresh before retrying.",status:409};throw Error("Could not save Discord link")}
+ if(sendReceipt)ctx.waitUntil(sendApplicationReceipt(env,path,user.id,headers));
  return {ok:true,profile};
 }
 
@@ -377,7 +399,7 @@ async function postRestockPanel(env) {
 }
 
 export default {
- async fetch(request,env) {
+ async fetch(request,env,ctx) {
   const url=new URL(request.url),origin=request.headers.get("Origin");
   const cors={"Access-Control-Allow-Origin":ORIGIN,"Vary":"Origin","Access-Control-Allow-Methods":"GET, POST, PATCH, DELETE, OPTIONS","Access-Control-Allow-Headers":"Content-Type, Authorization"};
   if((["/submit","/contact","/admin/bot-check","/admin/application-decision","/admin/application-link"].includes(url.pathname)||url.pathname.startsWith("/admin/announcements")||url.pathname==="/admin/restock-panel")&&request.method==="OPTIONS")return new Response(null,{status:204,headers:cors});
@@ -389,7 +411,7 @@ export default {
    const authorization=request.headers.get("Authorization")||"";
    if(!authorization.startsWith("Bearer ")||!await verifyAdminToken(env,authorization.slice(7)))return json({error:"Administrator access required"},403,cors);
    if(Number(request.headers.get("Content-Length")||0)>6000)return json({error:"Request too large"},413,cors);
-   try{const result=await linkApplicantDiscord(env,request);return json(result,result.status||200,cors)}catch(e){console.error("Manual applicant link",e.message);return json({error:"Could not check or link the account. Refresh before retrying."},502,cors)}
+   try{const result=await linkApplicantDiscord(env,request,ctx);return json(result,result.status||200,cors)}catch(e){console.error("Manual applicant link",e.message);return json({error:"Could not check or link the account. Refresh before retrying."},502,cors)}
   }
   if(url.pathname==="/admin/application-decision"&&request.method==="POST"){
    if(origin!==ORIGIN)return json({error:"Invalid origin"},403,cors);
@@ -466,7 +488,7 @@ export default {
       if(!validate(body.application))return json({error:"Please complete all required fields."},400,cors);
       // Re-check membership at submission time, using the bot token if available.
       // OAuth proof is short-lived and tied to Discord's successful guild membership check.
-      const result=await submit(env,payload,body.application);
+      const result=await submit(env,payload,body.application,ctx);
       return json(result,result.status||200,cors);
     } catch(e) {console.error("Application submission failed",e.message);return json({error:"Unable to submit application. Please try again."},500,cors);}
   }
