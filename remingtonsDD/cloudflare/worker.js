@@ -421,12 +421,13 @@ async function setupLOA(env){
  if(existing.length>1)issues.push("Multiple LOA roles");
  if(issues.length)throw Error(issues.join("; ")+". Available roles: "+roles.filter(r=>r.name!=="@everyone"&&!r.managed).map(r=>r.name+" ("+r.id+")").join(", ").slice(0,1500));
  const restock=channels.find(c=>c.id===RESTOCK_CHANNEL);if(!restock)throw Error("Restock channel not found");
- const matches=channels.filter(c=>c.name==="loa-requests");
+ const matches=channels.filter(c=>["loa-requests","📅・loa-requests"].includes(c.name));
  if(matches.length>1||matches.some(c=>c.type!==0||c.parent_id!==restock.parent_id))throw Error("Existing LOA channel requires review");
  const overwrites=[{id:env.DISCORD_GUILD_ID,type:0,allow:"0",deny:"1024"},...[...employee,...owner,...manager,...trainee].map(r=>({id:r.id,type:0,allow:"68608",deny:"0"}))];
  let channel=matches[0];
  if(channel){const actual=channel.permission_overwrites||[];if(actual.length!==overwrites.length||overwrites.some(o=>!actual.some(a=>a.id===o.id&&a.type===o.type&&a.allow===o.allow&&a.deny===o.deny)))throw Error("Existing LOA channel permissions require review");}
- else channel=await api(base+"/channels","POST",{name:"loa-requests",type:0,parent_id:restock.parent_id||null,topic:"Staff leave of absence requests",permission_overwrites:overwrites});
+ else channel=await api(base+"/channels","POST",{name:"📅・loa-requests",type:0,parent_id:restock.parent_id||null,topic:"Staff leave of absence requests",permission_overwrites:overwrites});
+ if(channel.name!=="📅・loa-requests")channel=await api("/channels/"+channel.id,"PATCH",{name:"📅・loa-requests"});
  let role=existing[0];if(role&&(role.managed||role.permissions!=="0"))throw Error("Existing LOA role requires review");
  if(!role)role=await api(base+"/roles","POST",{name:"📅 LOA",color:15105570,permissions:"0",mentionable:false,hoist:false});
  if(role.name!=="📅 LOA"||role.color!==15105570)role=await api(base+"/roles/"+role.id,"PATCH",{name:"📅 LOA",color:15105570});
