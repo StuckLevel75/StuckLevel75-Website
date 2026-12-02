@@ -82,7 +82,7 @@ async function assignDiscordRoles(env,discordId,purpose) {
   const roles=["1572372330707947791",purposeRole];
   for(const roleId of new Set(roles)) {
     const response=await fetch(`https://discord.com/api/v10/guilds/${env.DISCORD_GUILD_ID}/members/${discordId}/roles/${roleId}`,{
-      method:"PUT",headers:{Authorization:"Bot "+env.DISCORD_BOT_TOKEN}
+      method:"PUT",signal:AbortSignal.timeout(8000),headers:{Authorization:"Bot "+env.DISCORD_BOT_TOKEN}
     });
     if(!response.ok)throw Error("Discord role assignment failed for role "+roleId+" (HTTP "+response.status+")");
   }
@@ -330,22 +330,27 @@ export default {
   }
   if(url.pathname==="/callback"&&request.method==="GET") {
     const state=url.searchParams.get("state"),saved=cookieValue(request,"dd_oauth_state");
-    if(!state||!saved||!saved.startsWith(state+".")||!url.searchParams.get("code"))return new Response("Invalid or expired Discord sign-in. Please start again.",{status:403});
-    const purpose=saved.endsWith(".contact")?"contact":"apply";
+    
+    const purpose=saved?.endsWith(".contact")?"contact":"apply";
     const returnPath=purpose==="contact"?"/remingtonsDD/Partnerships/":"/remingtonsDD/Apply/";
-    const tokenResponse=await fetch("https://discord.com/api/v10/oauth2/token",{method:"POST",headers:{"Content-Type":"application/x-www-form-urlencoded"},body:new URLSearchParams({client_id:env.DISCORD_CLIENT_ID,client_secret:env.DISCORD_CLIENT_SECRET,grant_type:"authorization_code",code:url.searchParams.get("code"),redirect_uri:CALLBACK})});
-    if(!tokenResponse.ok)return new Response("Discord sign-in failed. Try again.",{status:502});
+    const fail=reason=>redirect(ORIGIN+returnPath+"#discord-error="+reason,cookie("dd_oauth_state","",0));
+    if(!state||!saved||!saved.startsWith(state+".")||!url.searchParams.get("code"))return fail("restart");
+    try {
+    const tokenResponse=await fetch("https://discord.com/api/v10/oauth2/token",{signal:AbortSignal.timeout(12000),method:"POST",headers:{"Content-Type":"application/x-www-form-urlencoded"},body:new URLSearchParams({client_id:env.DISCORD_CLIENT_ID,client_secret:env.DISCORD_CLIENT_SECRET,grant_type:"authorization_code",code:url.searchParams.get("code"),redirect_uri:CALLBACK})});
+    if(!tokenResponse.ok)return fail("service");
     const token=await tokenResponse.json();
     const authHeader={Authorization:"Bearer "+token.access_token};
     const [userResp,memberResp]=await Promise.all([
-      fetch("https://discord.com/api/v10/users/@me",{headers:authHeader}),
-      fetch(`https://discord.com/api/v10/users/@me/guilds/${env.DISCORD_GUILD_ID}/member`,{headers:authHeader})
+      fetch("https://discord.com/api/v10/users/@me",{headers:authHeader,signal:AbortSignal.timeout(12000)}),
+      fetch(`https://discord.com/api/v10/users/@me/guilds/${env.DISCORD_GUILD_ID}/member`,{headers:authHeader,signal:AbortSignal.timeout(12000)})
     ]);
-    if(!userResp.ok||!memberResp.ok)return redirect(ORIGIN+returnPath+"#discord-not-member",cookie("dd_oauth_state","",0));
+    if(memberResp.status===404)return redirect(ORIGIN+returnPath+"#discord-not-member",cookie("dd_oauth_state","",0));
+    if(!userResp.ok||!memberResp.ok)return fail("service");
     const user=await userResp.json();
-    try {await assignDiscordRoles(env,user.id,purpose)}catch(e){console.error(e.message);return new Response("Discord verification succeeded, but we could not assign your server roles. Please contact staff.",{status:502});}
+    try {await assignDiscordRoles(env,user.id,purpose)}catch(e){console.error(e.message);if(purpose==="contact")return fail("roles");}
     const signed=await signPayload(env.SESSION_SIGNING_SECRET,{aud:"dd-apply",discordId:user.id,username:user.username,exp:Date.now()+10*60*1000});
     return redirect(ORIGIN+returnPath+"#dd_token="+encodeURIComponent(signed),cookie("dd_oauth_state","",0));
+    }catch(e){console.error("Discord callback failed",e.message);return fail("service");}
   }
   if(url.pathname==="/contact"&&request.method==="POST") {
     if(origin!==ORIGIN)return json({error:"Invalid origin"},403,cors);
