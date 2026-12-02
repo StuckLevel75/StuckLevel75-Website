@@ -385,7 +385,7 @@ async function loaStore(env,id,method="GET",record,version){
 }
 function loaBody(id,r){
  const pending=r.status==="pending",approved=r.status==="approved";
- return {content:"",embeds:[{title:"Leave of Absence Request",color:pending?0x9d55db:0x2ecc71,fields:[{name:"Employee",value:"<@"+r.requester+">"},{name:"Start date (UTC)",value:r.start,inline:true},{name:"Return date (UTC)",value:r.end,inline:true},{name:"Reason",value:r.reason},{name:"Status",value:r.status}],footer:{text:"Remington's Digital Den"}}],components:[{type:1,components:[{type:2,style:3,label:"Approve",custom_id:"loa:approved:"+id,disabled:!pending},{type:2,style:4,label:"Deny",custom_id:"loa:denied:"+id,disabled:!pending},{type:2,style:1,label:"End LOA Early",custom_id:"loa:ended:"+id,disabled:!approved}]}],allowed_mentions:{parse:[]}};
+ return {content:"",embeds:[{title:"Leave of Absence Request",color:pending?0x9d55db:0x2ecc71,fields:[{name:"Employee",value:"<@"+r.requester+">"},{name:"Start date (UTC)",value:loaDisplay(r.start),inline:true},{name:"Return date (UTC)",value:loaDisplay(r.end),inline:true},{name:"Reason",value:r.reason},{name:"Status",value:r.status}],footer:{text:"Remington's Digital Den"}}],components:[{type:1,components:[{type:2,style:3,label:"Approve",custom_id:"loa:approved:"+id,disabled:!pending},{type:2,style:4,label:"Deny",custom_id:"loa:denied:"+id,disabled:!pending},{type:2,style:1,label:"End LOA Early",custom_id:"loa:ended:"+id,disabled:!approved}]}],allowed_mentions:{parse:[]}};
 }
 async function loaDM(env,id,content){try{const dm=await loaAPI(env,"/users/@me/channels","POST",{recipient_id:id});await loaAPI(env,"/channels/"+dm.id+"/messages","POST",{content,allowed_mentions:{parse:[]}});return true}catch(e){console.error("LOA DM",e.message);return false}}
 async function loaPanel(env){
@@ -393,15 +393,17 @@ async function loaPanel(env){
  const path="/channels/"+cfg.channel+"/messages";
  const messages=await loaAPI(env,path+"?limit=100");
  if(messages.some(m=>m.author?.bot&&m.components?.some(row=>row.components?.some(b=>b.custom_id==="loa:open"))))return {ok:true,existing:true};
- await loaAPI(env,path,"POST",{embeds:[{title:"📅 Staff Leave of Absence",description:"Need time away? Click below to submit a leave request. Use YYYY-MM-DD for dates (UTC). The return date is your first day back. Only share information appropriate for the staff channel.",color:0x9d55db}],components:[{type:1,components:[{type:2,style:1,label:"Request LOA",emoji:{name:"📅"},custom_id:"loa:open"}]}],allowed_mentions:{parse:[]}});
+ await loaAPI(env,path,"POST",{embeds:[{title:"📅 Staff Leave of Absence",description:"Need time away? Click below to submit a leave request. Use MM/DD/YYYY for dates (UTC). The return date is your first day back. Only share information appropriate for the staff channel.",color:0x9d55db}],components:[{type:1,components:[{type:2,style:1,label:"Request LOA",emoji:{name:"📅"},custom_id:"loa:open"}]}],allowed_mentions:{parse:[]}});
  return {ok:true};
 }
+function loaDisplay(s){return s.slice(5,7)+"/"+s.slice(8,10)+"/"+s.slice(0,4)}
+function loaParse(s){const m=/^(\d{2})\/(\d{2})\/(\d{4})$/.exec(s||"");return m?m[3]+"-"+m[1]+"-"+m[2]:""}
 function loaDate(s){return /^\d{4}-\d{2}-\d{2}$/.test(s)&&!isNaN(Date.parse(s))&&new Date(s).toISOString().slice(0,10)===s}
 async function loaFollow(env,i,ctx){
  const id=i.data?.custom_id||"";
  // Opening the modal must respond immediately; membership is rechecked on submit.
  if(i.guild_id!==env.DISCORD_GUILD_ID)return restockReply(restockMessage("Wrong server."));
- if(i.type===3&&id==="loa:open")return restockReply({type:9,data:{custom_id:"loa:submit",title:"Request Leave of Absence",components:[["start","Start date (YYYY-MM-DD)",1,10],["end","Return date (YYYY-MM-DD)",1,10],["reason","Reason for leave",2,500]].map(([custom_id,label,style,max_length])=>({type:1,components:[{type:4,custom_id,label,style,max_length,required:true}]}))}});
+ if(i.type===3&&id==="loa:open")return restockReply({type:9,data:{custom_id:"loa:submit",title:"Request Leave of Absence",components:[["start","Start date (MM/DD/YYYY)",1,10],["end","Return date (MM/DD/YYYY)",1,10],["reason","Reason for leave",2,500]].map(([custom_id,label,style,max_length])=>({type:1,components:[{type:4,custom_id,label,style,max_length,required:true}]}))}});
  ctx.waitUntil((async()=>{
  let result;
  try{
@@ -410,6 +412,7 @@ async function loaFollow(env,i,ctx){
  const requester=restockUser(i),today=new Date().toISOString().slice(0,10),path="/channels/"+cfg.channel+"/messages";
  if(i.type===5&&id==="loa:submit"){
   const v=Object.fromEntries((i.data.components||[]).flatMap(row=>row.components||[]).map(x=>[x.custom_id,x.value.trim()]));
+  v.start=loaParse(v.start);v.end=loaParse(v.end);
   if(!loaDate(v.start)||!loaDate(v.end)||v.start<today||v.end<=v.start||!v.reason||v.reason.length>500)throw Error("Use valid dates, with return after start, and enter a reason.");
   // One outstanding request per employee; terminal records may be replaced.
   const key=requester;let old=null;try{old=await loaStore(env,key)}catch(e){if(!e.message.endsWith("404"))throw e}
@@ -431,7 +434,7 @@ async function loaFollow(env,i,ctx){
   if(action==="approved"&&record.start<=today){await loaAPI(env,"/guilds/"+env.DISCORD_GUILD_ID+"/members/"+key+"/roles/"+cfg.role,"PUT");next.roleApplied="true";await loaStore(env,key,"PATCH",next,saved.updateTime)}
   if(action==="ended")await loaAPI(env,"/guilds/"+env.DISCORD_GUILD_ID+"/members/"+key+"/roles/"+cfg.role,"DELETE");
   if(action==="approved")await loaAPI(env,path+"/"+record.messageId,"PATCH",loaBody(key,next));else await loaAPI(env,path+"/"+record.messageId,"DELETE");
-  const sent=await loaDM(env,key,"Your Digital Den LOA has been "+(action==="ended"?"ended early":action)+". Dates: "+record.start+" to "+record.end+" (UTC).");
+  const sent=await loaDM(env,key,"Your Digital Den LOA has been "+(action==="ended"?"ended early":action)+". Dates: "+loaDisplay(record.start)+" to "+loaDisplay(record.end)+" (UTC).");
   result="LOA "+action+"."+(sent?"":" DM could not be delivered.");
  }
  }catch(e){console.error("LOA action",e.message);result="LOA: "+e.message+" Check request status before retrying."}
