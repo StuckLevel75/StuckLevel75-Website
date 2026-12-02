@@ -108,6 +108,40 @@ async function submitInquiry(env,payload,data) {
   return {ok:true};
 }
 // Read-only diagnostics. Only the Firebase administrator can request these checks.
+async function applicationDecision(env,request) {
+ const d=await request.json();
+ if(typeof d.id!=="string"||! /^[A-Za-z0-9_-]{1,200}$/.test(d.id)||!["accepted","denied"].includes(d.status)||typeof d.message!=="string"||!d.message.trim()||d.message.length>1900)return {error:"Invalid decision or message",status:400};
+ const root="https://firestore.googleapis.com/v1/projects/stucklevel75/databases/(default)/documents/applications/"+encodeURIComponent(d.id);
+ const headers={Authorization:"Bearer "+await firebaseToken(env),"Content-Type":"application/json"};
+ const read=await fetch(root,{headers});if(!read.ok)return {error:"Application not found",status:404};
+ const record=await read.json(),f=record.fields||{};
+ if(f.businessId?.stringValue!=="digital-den")return {error:"Application not found",status:404};
+ const old=f.status?.stringValue||"pending";
+ if(d.retry===true&&old!==d.status)return {error:"Save the decision first",status:409};
+ if(d.retry!==true&&old===d.status)return {error:"Decision already saved. Use resend if needed.",status:409};
+ const patch=async(fields,version)=>{const q=new URLSearchParams();for(const k of Object.keys(fields))q.append("updateMask.fieldPaths",k);if(version)q.set("currentDocument.updateTime",version);const r=await fetch(root+"?"+q,{method:"PATCH",headers,body:JSON.stringify({fields})});if(!r.ok)throw Error("Application changed or could not be saved");return r.json()};
+ const saved=await patch({status:fv(d.status),reviewedAt:{timestampValue:new Date().toISOString()},reviewedBy:fv("Bm2XwQBXXEePFaaMfLs5K5ck0HB2"),notificationStatus:fv("sending"),notificationMessage:fv(d.message)},record.updateTime);
+ const id=f.discordId?.stringValue||"";
+ let delivery="not_verified",roleStatus="not_applicable";
+ const api=async(path,method="GET",body)=>{const r=await fetch("https://discord.com/api/v10"+path,{method,signal:AbortSignal.timeout(10000),headers:{Authorization:"Bot "+env.DISCORD_BOT_TOKEN,"Content-Type":"application/json"},...(body?{body:JSON.stringify(body)}:{})});if(!r.ok)throw Error("Discord HTTP "+r.status);return r.status===204?null:r.json()};
+ if(/^\d{15,22}$/.test(id)){
+  if(d.status==="accepted"){try{
+   const base="/guilds/"+env.DISCORD_GUILD_ID;
+   const roles=await api(base+"/roles"),employee=roles.filter(r=>r.name.toLowerCase()==="employee"),trainees=roles.filter(r=>r.name.toLowerCase()==="trainee");
+   if(employee.length!==1||trainees.length>1||employee[0].managed)throw Error("Employee or Trainee role configuration ambiguous");
+   let trainee=trainees[0];if(!trainee)trainee=await api(base+"/roles","POST",{name:"Trainee",color:16711680,permissions:employee[0].permissions});
+   if(trainee.managed)throw Error("Trainee role is managed");
+   await api(base+"/roles/"+trainee.id,"PATCH",{color:16711680,permissions:employee[0].permissions});
+   const channels=await api(base+"/channels");
+   for(const ch of channels){const overwrites=ch.permission_overwrites||[],source=overwrites.find(o=>o.type===0&&o.id===employee[0].id),target=overwrites.find(o=>o.type===0&&o.id===trainee.id);if(source&&(!target||source.allow!==target.allow||source.deny!==target.deny))await api("/channels/"+ch.id+"/permissions/"+trainee.id,"PUT",{type:0,allow:source.allow,deny:source.deny});else if(!source&&target)await api("/channels/"+ch.id+"/permissions/"+trainee.id,"DELETE")}
+   await api(base+"/members/"+id+"/roles/"+trainee.id,"PUT");await api(base+"/members/"+id+"/roles/1572467945097920664","DELETE");roleStatus="assigned";
+  }catch(e){console.error("Trainee assignment",e.message);roleStatus="failed"}}
+  try{const dm=await api("/users/@me/channels","POST",{recipient_id:id});await api("/channels/"+dm.id+"/messages","POST",{content:d.message,allowed_mentions:{parse:[]}});delivery="sent"}catch(e){console.error("Application DM",e.message);delivery="failed"}
+ }
+ await patch({notificationStatus:fv(delivery),roleStatus:fv(roleStatus)},saved.updateTime);
+ return {ok:true,delivery,roleStatus};
+}
+
 async function verifyAdminToken(env,token) {
   if(typeof token!=="string"||token.length>5000)return false;
   const parts=token.split(".");
@@ -299,10 +333,16 @@ export default {
  async fetch(request,env) {
   const url=new URL(request.url),origin=request.headers.get("Origin");
   const cors={"Access-Control-Allow-Origin":ORIGIN,"Vary":"Origin","Access-Control-Allow-Methods":"GET, POST, PATCH, DELETE, OPTIONS","Access-Control-Allow-Headers":"Content-Type, Authorization"};
-  if((["/submit","/contact","/admin/bot-check"].includes(url.pathname)||url.pathname.startsWith("/admin/announcements")||url.pathname==="/admin/restock-panel")&&request.method==="OPTIONS")return new Response(null,{status:204,headers:cors});
+  if((["/submit","/contact","/admin/bot-check","/admin/application-decision"].includes(url.pathname)||url.pathname.startsWith("/admin/announcements")||url.pathname==="/admin/restock-panel")&&request.method==="OPTIONS")return new Response(null,{status:204,headers:cors});
   if(url.pathname==="/discord/interactions"&&request.method==="POST")return restockInteraction(request,env);
   if(url.pathname==="/")return new Response("Digital Den Discord verification service is running.");
   if(!env.DISCORD_CLIENT_ID||!env.DISCORD_CLIENT_SECRET||!env.DISCORD_GUILD_ID||!env.SESSION_SIGNING_SECRET||!env.FIREBASE_SERVICE_ACCOUNT)return json({error:"Service not configured"},503);
+  if(url.pathname==="/admin/application-decision"&&request.method==="POST"){
+   if(origin!==ORIGIN)return json({error:"Invalid origin"},403,cors);
+   const authorization=request.headers.get("Authorization")||"";
+   if(!authorization.startsWith("Bearer ")||!await verifyAdminToken(env,authorization.slice(7)))return json({error:"Administrator access required"},403,cors);
+   try{const result=await applicationDecision(env,request);return json(result,result.status||200,cors)}catch(e){console.error("Application decision",e.message);return json({error:"Decision could not be completed. Refresh and check the saved status before retrying."},502,cors)}
+  }
   if(url.pathname==="/admin/restock-panel"&&request.method==="POST") {
     if(origin!==ORIGIN)return json({error:"Invalid origin"},403,cors);
     const authorization=request.headers.get("Authorization")||"";
