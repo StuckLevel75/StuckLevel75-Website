@@ -64,6 +64,7 @@ async function sendApplicationReceipt(env,path,discordId,headers) {
   const saved=await fetch(path+"?updateMask.fieldPaths=receiptStatus",{method:"PATCH",signal:AbortSignal.timeout(5000),headers:{...headers,"Content-Type":"application/json"},body:JSON.stringify({fields:{receiptStatus:fv(status)}})});
   if(!saved.ok)console.error("Receipt status save failed",saved.status);
  }catch(e){console.error("Receipt status save failed",e.message)}
+ return status;
 }
 
 async function submit(env,payload,data,ctx) {
@@ -414,10 +415,31 @@ export default {
  async fetch(request,env,ctx) {
   const url=new URL(request.url),origin=request.headers.get("Origin");
   const cors={"Access-Control-Allow-Origin":ORIGIN,"Vary":"Origin","Access-Control-Allow-Methods":"GET, POST, PATCH, DELETE, OPTIONS","Access-Control-Allow-Headers":"Content-Type, Authorization"};
-  if((["/submit","/contact","/admin/bot-check","/admin/application-decision","/admin/application-link"].includes(url.pathname)||url.pathname.startsWith("/admin/announcements")||url.pathname==="/admin/restock-panel")&&request.method==="OPTIONS")return new Response(null,{status:204,headers:cors});
+  if((["/submit","/contact","/admin/bot-check","/admin/application-decision","/admin/application-link","/admin/application-receipt"].includes(url.pathname)||url.pathname.startsWith("/admin/announcements")||url.pathname==="/admin/restock-panel")&&request.method==="OPTIONS")return new Response(null,{status:204,headers:cors});
   if(url.pathname==="/discord/interactions"&&request.method==="POST")return restockInteraction(request,env);
   if(url.pathname==="/")return new Response("Digital Den Discord verification service is running.");
   if(!env.DISCORD_CLIENT_ID||!env.DISCORD_CLIENT_SECRET||!env.DISCORD_GUILD_ID||!env.SESSION_SIGNING_SECRET||!env.FIREBASE_SERVICE_ACCOUNT)return json({error:"Service not configured"},503);
+  if(url.pathname==="/admin/application-receipt"&&request.method==="POST"){
+   if(origin!==ORIGIN)return json({error:"Invalid origin"},403,cors);
+   const authorization=request.headers.get("Authorization")||"";
+   if(!authorization.startsWith("Bearer ")||!await verifyAdminToken(env,authorization.slice(7)))return json({error:"Administrator access required"},403,cors);
+   try{
+    const d=await request.json();
+    if(typeof d?.id!=="string"||!/^[A-Za-z0-9_-]{1,200}$/.test(d.id))return json({error:"Invalid application"},400,cors);
+    const path="https://firestore.googleapis.com/v1/projects/stucklevel75/databases/(default)/documents/applications/"+encodeURIComponent(d.id);
+    const headers={Authorization:"Bearer "+await firebaseToken(env),"Content-Type":"application/json"};
+    const read=await fetch(path,{headers,signal:AbortSignal.timeout(10000)});
+    if(!read.ok)return json({error:"Application unavailable"},404,cors);
+    const record=await read.json(),f=record.fields||{},id=f.discordId?.stringValue||"";
+    if(f.businessId?.stringValue!=="digital-den"||(f.status?.stringValue||"pending")!=="pending"||!/^\d{15,22}$/.test(id))return json({error:"A pending application with linked Discord is required"},409,cors);
+    if(f.receiptStatus?.stringValue==="sending")return json({error:"A receipt is already being sent. Refresh shortly."},409,cors);
+    const q=new URLSearchParams({"updateMask.fieldPaths":"receiptStatus","currentDocument.updateTime":record.updateTime});
+    const lock=await fetch(path+"?"+q,{method:"PATCH",headers,signal:AbortSignal.timeout(10000),body:JSON.stringify({fields:{receiptStatus:fv("sending")}})});
+    if(!lock.ok)return json({error:"Application changed. Refresh and try again."},409,cors);
+    const delivery=await sendApplicationReceipt(env,path,id,headers);
+    return json({ok:delivery==="sent",delivery,error:delivery==="sent"?undefined:"Discord could not deliver the DM. Check the applicant's privacy settings."},delivery==="sent"?200:502,cors);
+   }catch(e){console.error("Manual receipt",e.message);return json({error:"Could not send receipt. Check delivery status before retrying."},502,cors)}
+  }
   if(url.pathname==="/admin/application-link"&&request.method==="POST"){
    if(origin!==ORIGIN)return json({error:"Invalid origin"},403,cors);
    const authorization=request.headers.get("Authorization")||"";
