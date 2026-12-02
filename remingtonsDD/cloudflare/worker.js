@@ -431,7 +431,7 @@ async function loaFollow(env,i,ctx){
   if(action==="approved"&&record.end<=today)throw Error("Return date has already passed.");
   const next={...record,status:action,handledBy:requester};
   const saved=await loaStore(env,key,"PATCH",next,doc.updateTime);
-  if(action==="approved"&&record.start<=today){await loaAPI(env,"/guilds/"+env.DISCORD_GUILD_ID+"/members/"+key+"/roles/"+cfg.role,"PUT");next.roleApplied="true";await loaStore(env,key,"PATCH",next,saved.updateTime)}
+  if(action==="approved"&&record.start<=today){await loaAPI(env,"/guilds/"+env.DISCORD_GUILD_ID+"/members/"+key+"/roles/"+cfg.role,"PUT");const member=await loaAPI(env,"/guilds/"+env.DISCORD_GUILD_ID+"/members/"+key);if(!member.roles.includes(cfg.role))throw Error("LOA role not present after assignment; scheduled check will retry");next.roleApplied="true";await loaStore(env,key,"PATCH",next,saved.updateTime)}
   if(action==="ended")await loaAPI(env,"/guilds/"+env.DISCORD_GUILD_ID+"/members/"+key+"/roles/"+cfg.role,"DELETE");
   if(action==="approved")await loaAPI(env,path+"/"+record.messageId,"PATCH",loaBody(key,next));else await loaAPI(env,path+"/"+record.messageId,"DELETE");
   const sent=await loaDM(env,key,"Your Digital Den LOA has been "+(action==="ended"?"ended early":action)+". Dates: "+loaDisplay(record.start)+" to "+loaDisplay(record.end)+" (UTC).");
@@ -454,7 +454,13 @@ async function loaTick(env){
  try{
  const rolePath="/guilds/"+env.DISCORD_GUILD_ID+"/members/"+key+"/roles/"+cfg.role;
  if(r.end<=today){await loaAPI(env,rolePath,"DELETE");await loaStore(env,key,"PATCH",{...r,status:"ended",roleApplied:"false"},doc.updateTime);if(r.messageId)await loaAPI(env,"/channels/"+cfg.channel+"/messages/"+r.messageId,"DELETE");await loaDM(env,key,"Your Digital Den LOA has ended. Welcome back!")}
- else if(r.start<=today&&r.roleApplied!=="true"){await loaAPI(env,rolePath,"PUT");await loaStore(env,key,"PATCH",{...r,roleApplied:"true"},doc.updateTime)}
+ else if(r.start<=today){
+ const member=await loaAPI(env,"/guilds/"+env.DISCORD_GUILD_ID+"/members/"+key);
+ if(!member.roles.includes(cfg.role))await loaAPI(env,rolePath,"PUT");
+ const verified=await loaAPI(env,"/guilds/"+env.DISCORD_GUILD_ID+"/members/"+key);
+ if(!verified.roles.includes(cfg.role))throw Error("LOA role missing after assignment");
+ if(r.roleApplied!=="true")await loaStore(env,key,"PATCH",{...r,roleApplied:"true"},doc.updateTime);
+ }
  }catch(e){console.error("LOA schedule",key,e.message)}
  }
  }while(page);
