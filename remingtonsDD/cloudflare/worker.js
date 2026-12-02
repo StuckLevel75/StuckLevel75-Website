@@ -360,12 +360,110 @@ async function verifyDiscordInteraction(request,env,body) {
   return await crypto.subtle.verify("Ed25519",key,bytes(signature),encoder.encode(timestamp+body));
  }catch{return false}
 }
-async function restockInteraction(request,env) {
+
+// LOA requests use their own collection and Discord channel.
+const LOA_COLLECTION="digitalDenLOARequests";
+async function loaAPI(env,path,method="GET",body){
+ const r=await fetch("https://discord.com/api/v10"+path,{method,signal:AbortSignal.timeout(10000),headers:{Authorization:"Bot "+env.DISCORD_BOT_TOKEN,"Content-Type":"application/json"},...(body?{body:JSON.stringify(body)}:{})});
+ if(method==="DELETE"&&r.status===404)return null;
+ if(!r.ok)throw Error("Discord HTTP "+r.status);
+ return r.status===204?null:r.json();
+}
+async function loaConfig(env){
+ const base="/guilds/"+env.DISCORD_GUILD_ID;
+ const [roles,channels]=await Promise.all([loaAPI(env,base+"/roles"),loaAPI(env,base+"/channels")]);
+ const one=n=>{const a=roles.filter(r=>staffRoleName(r)===n);if(a.length!==1)throw Error("Missing or duplicate "+n);return a[0].id};
+ const ch=channels.filter(c=>c.type===0&&c.name==="📅・loa-requests");
+ if(ch.length!==1)throw Error("LOA channel missing or duplicated");
+ return {channel:ch[0].id,role:one("loa"),managers:[one("store owner"),one("store manager")],staff:[one("sales associate"),one("trainee")]};
+}
+async function loaStore(env,id,method="GET",record,version){
+ const headers={Authorization:"Bearer "+await firebaseToken(env),"Content-Type":"application/json"};
+ const q=version?("?currentDocument.updateTime="+encodeURIComponent(version)):method==="PATCH"?"?currentDocument.exists=false":"";
+ const r=await fetch(firestoreRoot+"/"+LOA_COLLECTION+"/"+id+q,{method,headers,...(record?{body:JSON.stringify(announcementData(record))}:{})});
+ if(!r.ok)throw Error("LOA database HTTP "+r.status);return r.json();
+}
+function loaBody(id,r){
+ const pending=r.status==="pending",approved=r.status==="approved";
+ return {content:"",embeds:[{title:"Leave of Absence Request",color:pending?0x9d55db:0x2ecc71,fields:[{name:"Employee",value:"<@"+r.requester+">"},{name:"Start date (UTC)",value:r.start,inline:true},{name:"Return date (UTC)",value:r.end,inline:true},{name:"Reason",value:r.reason},{name:"Status",value:r.status}],footer:{text:"Remington's Digital Den"}}],components:[{type:1,components:[{type:2,style:3,label:"Approve",custom_id:"loa:approved:"+id,disabled:!pending},{type:2,style:4,label:"Deny",custom_id:"loa:denied:"+id,disabled:!pending},{type:2,style:1,label:"End LOA Early",custom_id:"loa:ended:"+id,disabled:!approved}]}],allowed_mentions:{parse:[]}};
+}
+async function loaDM(env,id,content){try{const dm=await loaAPI(env,"/users/@me/channels","POST",{recipient_id:id});await loaAPI(env,"/channels/"+dm.id+"/messages","POST",{content,allowed_mentions:{parse:[]}});return true}catch(e){console.error("LOA DM",e.message);return false}}
+async function loaPanel(env){
+ const cfg=await loaConfig(env);
+ const path="/channels/"+cfg.channel+"/messages";
+ const messages=await loaAPI(env,path+"?limit=100");
+ if(messages.some(m=>m.author?.bot&&m.components?.some(row=>row.components?.some(b=>b.custom_id==="loa:open"))))return {ok:true,existing:true};
+ await loaAPI(env,path,"POST",{embeds:[{title:"📅 Staff Leave of Absence",description:"Need time away? Click below to submit a leave request. Use YYYY-MM-DD for dates (UTC). The return date is your first day back. Only share information appropriate for the staff channel.",color:0x9d55db}],components:[{type:1,components:[{type:2,style:1,label:"Request LOA",emoji:{name:"📅"},custom_id:"loa:open"}]}],allowed_mentions:{parse:[]}});
+ return {ok:true};
+}
+function loaDate(s){return /^\d{4}-\d{2}-\d{2}$/.test(s)&&!isNaN(Date.parse(s))&&new Date(s).toISOString().slice(0,10)===s}
+async function loaFollow(env,i,ctx){
+ const id=i.data?.custom_id||"";
+ // Opening the modal must respond immediately; membership is rechecked on submit.
+ if(i.guild_id!==env.DISCORD_GUILD_ID)return restockReply(restockMessage("Wrong server."));
+ if(i.type===3&&id==="loa:open")return restockReply({type:9,data:{custom_id:"loa:submit",title:"Request Leave of Absence",components:[["start","Start date (YYYY-MM-DD)",1,10],["end","Return date (YYYY-MM-DD)",1,10],["reason","Reason for leave",2,500]].map(([custom_id,label,style,max_length])=>({type:1,components:[{type:4,custom_id,label,style,max_length,required:true}]}))}});
+ ctx.waitUntil((async()=>{
+ let result;
+ try{
+ const cfg=await loaConfig(env),roles=i.member?.roles||[],manager=cfg.managers.some(r=>roles.includes(r)),staff=manager||cfg.staff.some(r=>roles.includes(r));
+ if(i.channel_id!==cfg.channel||!staff)throw Error("Staff LOA channel only.");
+ const requester=restockUser(i),today=new Date().toISOString().slice(0,10),path="/channels/"+cfg.channel+"/messages";
+ if(i.type===5&&id==="loa:submit"){
+  const v=Object.fromEntries((i.data.components||[]).flatMap(row=>row.components||[]).map(x=>[x.custom_id,x.value.trim()]));
+  if(!loaDate(v.start)||!loaDate(v.end)||v.start<today||v.end<=v.start||!v.reason||v.reason.length>500)throw Error("Use valid dates, with return after start, and enter a reason.");
+  // One outstanding request per employee; terminal records may be replaced.
+  const key=requester;let old=null;try{old=await loaStore(env,key)}catch(e){if(!e.message.endsWith("404"))throw e}
+  if(old&&["pending","approved"].includes(fromFields(old.fields).status))throw Error("You already have an outstanding LOA.");
+  const record={requester,start:v.start,end:v.end,reason:v.reason,status:"pending",messageId:"",roleApplied:"false"};
+  const saved=await loaStore(env,key,"PATCH",record,old?.updateTime);
+  const message=await loaAPI(env,path,"POST",{...loaBody(key,record),content:cfg.managers.map(r=>"<@&"+r+">").join(" ")+" New LOA request",allowed_mentions:{parse:[],roles:cfg.managers}});
+  record.messageId=message.id;await loaStore(env,key,"PATCH",record,saved.updateTime);
+  const sent=await loaDM(env,requester,"Your Digital Den LOA request has been received and is pending management review.");
+  result="LOA submitted."+(sent?"":" DM could not be delivered.");
+ }else{
+  const match=/^loa:(approved|denied|ended):(\d{17,22})$/.exec(id);
+  if(i.type!==3||!match||!manager)throw Error("Only management can update LOA requests.");
+  const [,action,key]=match,doc=await loaStore(env,key),record=fromFields(doc.fields);
+  if(record.messageId!==i.message?.id||record.status!==(action==="ended"?"approved":"pending"))throw Error("Request already handled or message mismatch.");
+  if(action==="approved"&&record.end<=today)throw Error("Return date has already passed.");
+  const next={...record,status:action,handledBy:requester};
+  const saved=await loaStore(env,key,"PATCH",next,doc.updateTime);
+  if(action==="approved"&&record.start<=today){await loaAPI(env,"/guilds/"+env.DISCORD_GUILD_ID+"/members/"+key+"/roles/"+cfg.role,"PUT");next.roleApplied="true";await loaStore(env,key,"PATCH",next,saved.updateTime)}
+  if(action==="ended")await loaAPI(env,"/guilds/"+env.DISCORD_GUILD_ID+"/members/"+key+"/roles/"+cfg.role,"DELETE");
+  if(action==="approved")await loaAPI(env,path+"/"+record.messageId,"PATCH",loaBody(key,next));else await loaAPI(env,path+"/"+record.messageId,"DELETE");
+  const sent=await loaDM(env,key,"Your Digital Den LOA has been "+(action==="ended"?"ended early":action)+". Dates: "+record.start+" to "+record.end+" (UTC).");
+  result="LOA "+action+"."+(sent?"":" DM could not be delivered.");
+ }
+ }catch(e){console.error("LOA action",e.message);result="LOA: "+e.message+" Check request status before retrying."}
+ try{await fetch("https://discord.com/api/v10/webhooks/"+i.application_id+"/"+i.token+"/messages/@original",{method:"PATCH",headers:{"Content-Type":"application/json"},body:JSON.stringify({content:result,allowed_mentions:{parse:[]}})})}catch(e){console.error("LOA response",e.message)}
+ })());
+ return restockReply({type:5,data:{flags:64}});
+}
+async function loaTick(env){
+ const cfg=await loaConfig(env),today=new Date().toISOString().slice(0,10);
+ const headers={Authorization:"Bearer "+await firebaseToken(env)};
+ let page="";
+ do{
+ const response=await fetch(firestoreRoot+"/"+LOA_COLLECTION+"?pageSize=100"+(page?"&pageToken="+encodeURIComponent(page):""),{headers});
+ if(!response.ok)throw Error("LOA list failed");
+ const data=await response.json();page=data.nextPageToken||"";
+ for(const doc of data.documents||[]){const r=fromFields(doc.fields),key=doc.name.split("/").pop();if(r.status!=="approved")continue;
+ try{
+ const rolePath="/guilds/"+env.DISCORD_GUILD_ID+"/members/"+key+"/roles/"+cfg.role;
+ if(r.end<=today){await loaAPI(env,rolePath,"DELETE");await loaStore(env,key,"PATCH",{...r,status:"ended",roleApplied:"false"},doc.updateTime);if(r.messageId)await loaAPI(env,"/channels/"+cfg.channel+"/messages/"+r.messageId,"DELETE");await loaDM(env,key,"Your Digital Den LOA has ended. Welcome back!")}
+ else if(r.start<=today&&r.roleApplied!=="true"){await loaAPI(env,rolePath,"PUT");await loaStore(env,key,"PATCH",{...r,roleApplied:"true"},doc.updateTime)}
+ }catch(e){console.error("LOA schedule",key,e.message)}
+ }
+ }while(page);
+}
+
+async function restockInteraction(request,env,ctx) {
  if(Number(request.headers.get("Content-Length")||0)>16000)return restockReply({error:"Payload too large"},413);
  const raw=await request.text();
  if(!await verifyDiscordInteraction(request,env,raw))return new Response("Invalid request signature",{status:401});
  let i;try{i=JSON.parse(raw)}catch{return new Response("Invalid JSON",{status:400})}
  if(i.type===1)return restockReply({type:1});
+ if(i.data?.custom_id?.startsWith("loa:"))return loaFollow(env,i,ctx);
  if(i.guild_id!==env.DISCORD_GUILD_ID||i.channel_id!==RESTOCK_CHANNEL)return restockReply(restockMessage("This feature is only available in the Restock channel."));
  const id=i.data?.custom_id||"";
  if(i.type===3&&id==="restock:open"){
@@ -446,11 +544,12 @@ async function postRestockPanel(env) {
 }
 
 export default {
+ async scheduled(event,env,ctx){ctx.waitUntil(loaTick(env))},
  async fetch(request,env,ctx) {
   const url=new URL(request.url),origin=request.headers.get("Origin");
   const cors={"Access-Control-Allow-Origin":ORIGIN,"Vary":"Origin","Access-Control-Allow-Methods":"GET, POST, PATCH, DELETE, OPTIONS","Access-Control-Allow-Headers":"Content-Type, Authorization"};
   if((["/submit","/contact","/admin/bot-check","/admin/application-decision","/admin/application-link","/admin/application-receipt","/admin/loa-setup"].includes(url.pathname)||url.pathname.startsWith("/admin/announcements")||url.pathname==="/admin/restock-panel")&&request.method==="OPTIONS")return new Response(null,{status:204,headers:cors});
-  if(url.pathname==="/discord/interactions"&&request.method==="POST")return restockInteraction(request,env);
+  if(url.pathname==="/discord/interactions"&&request.method==="POST")return restockInteraction(request,env,ctx);
   if(url.pathname==="/")return new Response("Digital Den Discord verification service is running.");
   if(!env.DISCORD_CLIENT_ID||!env.DISCORD_CLIENT_SECRET||!env.DISCORD_GUILD_ID||!env.SESSION_SIGNING_SECRET||!env.FIREBASE_SERVICE_ACCOUNT)return json({error:"Service not configured"},503);
   if(url.pathname==="/admin/application-receipt"&&request.method==="POST"){
@@ -491,7 +590,7 @@ export default {
    if(origin!==ORIGIN)return json({error:"Invalid origin"},403,cors);
    const authorization=request.headers.get("Authorization")||"";
    if(!authorization.startsWith("Bearer ")||!await verifyAdminToken(env,authorization.slice(7)))return json({error:"Administrator access required"},403,cors);
-   try{return json(await setupLOA(env),200,cors)}catch(e){return json({error:e.message},502,cors)}
+   try{const setup=await setupLOA(env);await loaPanel(env);return json(setup,200,cors)}catch(e){return json({error:e.message},502,cors)}
   }
   if(url.pathname==="/admin/restock-panel"&&request.method==="POST") {
     if(origin!==ORIGIN)return json({error:"Invalid origin"},403,cors);
