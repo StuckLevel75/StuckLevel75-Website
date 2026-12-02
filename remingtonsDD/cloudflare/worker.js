@@ -207,8 +207,20 @@ async function applicationDecision(env,request) {
   }catch(e){console.error("Trainee assignment",e.message);roleStatus="failed"}}
   try{const dm=await api("/users/@me/channels","POST",{recipient_id:id});await api("/channels/"+dm.id+"/messages","POST",{content:d.message,allowed_mentions:{parse:[]}});delivery="sent"}catch(e){console.error("Application DM",e.message);delivery="failed"}
  }
- await patch({notificationStatus:fv(delivery),roleStatus:fv(roleStatus)},saved.updateTime);
- return {ok:true,delivery,roleStatus};
+ const finalized=await patch({notificationStatus:fv(delivery),roleStatus:fv(roleStatus)},saved.updateTime);
+ if(d.status==="denied"&&delivery==="sent"){
+  const writes=[{delete:finalized.name,currentDocument:{updateTime:finalized.updateTime}}];
+  if(f.discordVerificationMethod?.stringValue==="manual"){
+   const reservationName="projects/stucklevel75/databases/(default)/documents/digitalDenDiscordLinks/"+id;
+   const reservation=await fetch("https://firestore.googleapis.com/v1/"+reservationName,{headers,signal:AbortSignal.timeout(10000)});
+   if(reservation.ok){const link=await reservation.json();if(link.fields?.applicationId?.stringValue===d.id)writes.push({delete:reservationName,currentDocument:{updateTime:link.updateTime}})}
+   else if(reservation.status!==404)return {ok:true,delivery,roleStatus,deleted:false,warning:"Rejection sent; automatic deletion could not check the Discord link."};
+  }
+  const removed=await fetch("https://firestore.googleapis.com/v1/projects/stucklevel75/databases/(default)/documents:commit",{method:"POST",headers,signal:AbortSignal.timeout(10000),body:JSON.stringify({writes})});
+  if(!removed.ok)return {ok:true,delivery,roleStatus,deleted:false,warning:"Rejection sent; automatic deletion failed. Delete the application manually."};
+  return {ok:true,delivery,roleStatus,deleted:true};
+ }
+ return {ok:true,delivery,roleStatus,deleted:false};
 }
 
 async function verifyAdminToken(env,token) {
