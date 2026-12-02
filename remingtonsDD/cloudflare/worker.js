@@ -406,6 +406,24 @@ async function restockInteraction(request,env) {
  }
  return restockReply(restockMessage("Unknown restock action."));
 }
+async function setupLOA(env){
+ const api=async(path,method="GET",body)=>{const r=await fetch("https://discord.com/api/v10"+path,{method,signal:AbortSignal.timeout(10000),headers:{Authorization:"Bot "+env.DISCORD_BOT_TOKEN,"Content-Type":"application/json"},...(body?{body:JSON.stringify(body)}:{})});if(!r.ok)throw Error("Discord HTTP "+r.status);return r.json()};
+ const base="/guilds/"+env.DISCORD_GUILD_ID;
+ const [roles,channels]=await Promise.all([api(base+"/roles"),api(base+"/channels")]);
+ const named=n=>roles.filter(r=>r.name.toLowerCase()===n);
+ const employee=named("employee"),trainee=named("trainee"),existing=named("loa");
+ if(employee.length!==1||trainee.length>1||existing.length>1||!roles.some(r=>r.id===RESTOCK_MANAGER_ROLE))throw Error("Staff role configuration ambiguous or missing");
+ const restock=channels.find(c=>c.id===RESTOCK_CHANNEL);if(!restock)throw Error("Restock channel not found");
+ const matches=channels.filter(c=>c.name==="loa-requests");
+ if(matches.length>1||matches.some(c=>c.type!==0||c.parent_id!==restock.parent_id))throw Error("Existing LOA channel requires review");
+ const overwrites=[{id:env.DISCORD_GUILD_ID,type:0,allow:"0",deny:"1024"},...[employee[0],...trainee,roles.find(r=>r.id===RESTOCK_MANAGER_ROLE)].map(r=>({id:r.id,type:0,allow:"68608",deny:"0"}))];
+ let channel=matches[0];
+ if(channel){const actual=channel.permission_overwrites||[];if(actual.length!==overwrites.length||overwrites.some(o=>!actual.some(a=>a.id===o.id&&a.type===o.type&&a.allow===o.allow&&a.deny===o.deny)))throw Error("Existing LOA channel permissions require review");}
+ else channel=await api(base+"/channels","POST",{name:"loa-requests",type:0,parent_id:restock.parent_id||null,topic:"Staff leave of absence requests",permission_overwrites:overwrites});
+ let role=existing[0];if(role&&(role.managed||role.permissions!=="0"))throw Error("Existing LOA role requires review");
+ if(!role)role=await api(base+"/roles","POST",{name:"LOA",color:15105570,permissions:"0",mentionable:false,hoist:false});
+ return {ok:true,channelId:channel.id,roleId:role.id};
+}
 async function postRestockPanel(env) {
  const result=await discordAnnouncement(env,"restock","","POST",{embeds:[{title:"Staff Restock Requests",description:"Need something restocked? Click the button below and enter the item name.",color:0x9d55db}],components:[{type:1,components:[{type:2,style:1,label:"Request Restock",custom_id:"restock:open",emoji:{name:"📦"}}]}],allowed_mentions:{parse:[]}});
  return {ok:true,messageId:result.id};
@@ -415,7 +433,7 @@ export default {
  async fetch(request,env,ctx) {
   const url=new URL(request.url),origin=request.headers.get("Origin");
   const cors={"Access-Control-Allow-Origin":ORIGIN,"Vary":"Origin","Access-Control-Allow-Methods":"GET, POST, PATCH, DELETE, OPTIONS","Access-Control-Allow-Headers":"Content-Type, Authorization"};
-  if((["/submit","/contact","/admin/bot-check","/admin/application-decision","/admin/application-link","/admin/application-receipt"].includes(url.pathname)||url.pathname.startsWith("/admin/announcements")||url.pathname==="/admin/restock-panel")&&request.method==="OPTIONS")return new Response(null,{status:204,headers:cors});
+  if((["/submit","/contact","/admin/bot-check","/admin/application-decision","/admin/application-link","/admin/application-receipt","/admin/loa-setup"].includes(url.pathname)||url.pathname.startsWith("/admin/announcements")||url.pathname==="/admin/restock-panel")&&request.method==="OPTIONS")return new Response(null,{status:204,headers:cors});
   if(url.pathname==="/discord/interactions"&&request.method==="POST")return restockInteraction(request,env);
   if(url.pathname==="/")return new Response("Digital Den Discord verification service is running.");
   if(!env.DISCORD_CLIENT_ID||!env.DISCORD_CLIENT_SECRET||!env.DISCORD_GUILD_ID||!env.SESSION_SIGNING_SECRET||!env.FIREBASE_SERVICE_ACCOUNT)return json({error:"Service not configured"},503);
@@ -452,6 +470,12 @@ export default {
    const authorization=request.headers.get("Authorization")||"";
    if(!authorization.startsWith("Bearer ")||!await verifyAdminToken(env,authorization.slice(7)))return json({error:"Administrator access required"},403,cors);
    try{const result=await applicationDecision(env,request);return json(result,result.status||200,cors)}catch(e){console.error("Application decision",e.message);return json({error:"Decision could not be completed. Refresh and check the saved status before retrying."},502,cors)}
+  }
+  if(url.pathname==="/admin/loa-setup"&&request.method==="POST"){
+   if(origin!==ORIGIN)return json({error:"Invalid origin"},403,cors);
+   const authorization=request.headers.get("Authorization")||"";
+   if(!authorization.startsWith("Bearer ")||!await verifyAdminToken(env,authorization.slice(7)))return json({error:"Administrator access required"},403,cors);
+   try{return json(await setupLOA(env),200,cors)}catch(e){return json({error:e.message},502,cors)}
   }
   if(url.pathname==="/admin/restock-panel"&&request.method==="POST") {
     if(origin!==ORIGIN)return json({error:"Invalid origin"},403,cors);
