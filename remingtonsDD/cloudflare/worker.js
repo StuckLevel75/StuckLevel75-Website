@@ -197,8 +197,8 @@ async function applicationDecision(env,request) {
  if(/^\d{15,22}$/.test(id)){
   if(d.status==="accepted"){try{
    const base="/guilds/"+env.DISCORD_GUILD_ID;
-   const roles=await api(base+"/roles"),employee=roles.filter(r=>r.name.toLowerCase()==="employee"),trainees=roles.filter(r=>r.name.toLowerCase()==="trainee");
-   if(employee.length!==1||trainees.length>1||employee[0].managed)throw Error("Employee or Trainee role configuration ambiguous");
+   const roles=await api(base+"/roles"),employee=roles.filter(r=>staffRoleName(r)==="sales associate"),trainees=roles.filter(r=>staffRoleName(r)==="trainee");
+   if(employee.length!==1||trainees.length>1||employee[0].managed)throw Error("Sales Associate or Trainee role configuration ambiguous");
    let trainee=trainees[0];if(!trainee)trainee=await api(base+"/roles","POST",{name:"Trainee",color:16711680,permissions:employee[0].permissions});
    if(trainee.managed)throw Error("Trainee role is managed");
    await api(base+"/roles/"+trainee.id,"PATCH",{color:16711680,permissions:employee[0].permissions});
@@ -406,22 +406,24 @@ async function restockInteraction(request,env) {
  }
  return restockReply(restockMessage("Unknown restock action."));
 }
+function staffRoleName(role){return role.name.normalize("NFKC").toLowerCase().replace(/^[^a-z]+/,"").trim()}
 async function setupLOA(env){
  const api=async(path,method="GET",body)=>{const r=await fetch("https://discord.com/api/v10"+path,{method,signal:AbortSignal.timeout(10000),headers:{Authorization:"Bot "+env.DISCORD_BOT_TOKEN,"Content-Type":"application/json"},...(body?{body:JSON.stringify(body)}:{})});if(!r.ok)throw Error("Discord HTTP "+r.status);return r.json()};
  const base="/guilds/"+env.DISCORD_GUILD_ID;
  const [roles,channels]=await Promise.all([api(base+"/roles"),api(base+"/channels")]);
- const named=n=>roles.filter(r=>r.name.toLowerCase()===n);
- const employee=named("employee"),trainee=named("trainee"),existing=named("loa");
+ const named=n=>roles.filter(r=>staffRoleName(r)===n);
+ const employee=named("sales associate"),owner=named("store owner"),manager=named("store manager"),trainee=named("trainee"),existing=named("loa");
  const issues=[];
- if(employee.length!==1)issues.push(employee.length?"Multiple Employee roles":"Employee role not found");
+ if(employee.length!==1)issues.push("Expected exactly one Sales Associate role");
+ if(owner.length!==1)issues.push("Expected exactly one Store Owner role");
+ if(manager.length!==1)issues.push("Expected exactly one Store Manager role");
  if(trainee.length>1)issues.push("Multiple Trainee roles");
  if(existing.length>1)issues.push("Multiple LOA roles");
- if(!roles.some(r=>r.id===RESTOCK_MANAGER_ROLE))issues.push("Configured Manager role not found");
  if(issues.length)throw Error(issues.join("; ")+". Available roles: "+roles.filter(r=>r.name!=="@everyone"&&!r.managed).map(r=>r.name+" ("+r.id+")").join(", ").slice(0,1500));
  const restock=channels.find(c=>c.id===RESTOCK_CHANNEL);if(!restock)throw Error("Restock channel not found");
  const matches=channels.filter(c=>c.name==="loa-requests");
  if(matches.length>1||matches.some(c=>c.type!==0||c.parent_id!==restock.parent_id))throw Error("Existing LOA channel requires review");
- const overwrites=[{id:env.DISCORD_GUILD_ID,type:0,allow:"0",deny:"1024"},...[employee[0],...trainee,roles.find(r=>r.id===RESTOCK_MANAGER_ROLE)].map(r=>({id:r.id,type:0,allow:"68608",deny:"0"}))];
+ const overwrites=[{id:env.DISCORD_GUILD_ID,type:0,allow:"0",deny:"1024"},...[...employee,...owner,...manager,...trainee].map(r=>({id:r.id,type:0,allow:"68608",deny:"0"}))];
  let channel=matches[0];
  if(channel){const actual=channel.permission_overwrites||[];if(actual.length!==overwrites.length||overwrites.some(o=>!actual.some(a=>a.id===o.id&&a.type===o.type&&a.allow===o.allow&&a.deny===o.deny)))throw Error("Existing LOA channel permissions require review");}
  else channel=await api(base+"/channels","POST",{name:"loa-requests",type:0,parent_id:restock.parent_id||null,topic:"Staff leave of absence requests",permission_overwrites:overwrites});
