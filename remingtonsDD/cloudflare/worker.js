@@ -412,7 +412,12 @@ async function setupLOA(env){
  const [roles,channels]=await Promise.all([api(base+"/roles"),api(base+"/channels")]);
  const named=n=>roles.filter(r=>r.name.toLowerCase()===n);
  const employee=named("employee"),trainee=named("trainee"),existing=named("loa");
- if(employee.length!==1||trainee.length>1||existing.length>1||!roles.some(r=>r.id===RESTOCK_MANAGER_ROLE))throw Error("Staff role configuration ambiguous or missing");
+ const issues=[];
+ if(employee.length!==1)issues.push(employee.length?"Multiple Employee roles":"Employee role not found");
+ if(trainee.length>1)issues.push("Multiple Trainee roles");
+ if(existing.length>1)issues.push("Multiple LOA roles");
+ if(!roles.some(r=>r.id===RESTOCK_MANAGER_ROLE))issues.push("Configured Manager role not found");
+ if(issues.length)throw Error(issues.join("; ")+". Available roles: "+roles.filter(r=>r.name!=="@everyone"&&!r.managed).map(r=>r.name+" ("+r.id+")").join(", ").slice(0,1500));
  const restock=channels.find(c=>c.id===RESTOCK_CHANNEL);if(!restock)throw Error("Restock channel not found");
  const matches=channels.filter(c=>c.name==="loa-requests");
  if(matches.length>1||matches.some(c=>c.type!==0||c.parent_id!==restock.parent_id))throw Error("Existing LOA channel requires review");
