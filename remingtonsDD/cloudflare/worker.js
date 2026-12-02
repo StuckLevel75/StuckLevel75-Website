@@ -423,9 +423,15 @@ async function setupLOA(env){
  const restock=channels.find(c=>c.id===RESTOCK_CHANNEL);if(!restock)throw Error("Restock channel not found");
  const matches=channels.filter(c=>["loa-requests","📅・loa-requests"].includes(c.name));
  if(matches.length>1||matches.some(c=>c.type!==0||c.parent_id!==restock.parent_id))throw Error("Existing LOA channel requires review");
+ if(employee[0].managed||trainee.some(r=>r.managed))throw Error("Staff role is managed");
+ if(!trainee.length){
+  const created=await api(base+"/roles","POST",{name:"📚 Trainee",color:16711680,permissions:employee[0].permissions});
+  trainee.push(created);
+  for(const ch of channels){const source=(ch.permission_overwrites||[]).find(o=>o.type===0&&o.id===employee[0].id);if(source&&ch.type!==4&&ch.name!=="loa-requests"&&ch.name!=="📅・loa-requests"){const response=await fetch("https://discord.com/api/v10/channels/"+ch.id+"/permissions/"+created.id,{method:"PUT",signal:AbortSignal.timeout(10000),headers:{Authorization:"Bot "+env.DISCORD_BOT_TOKEN,"Content-Type":"application/json"},body:JSON.stringify({type:0,allow:source.allow,deny:source.deny})});if(!response.ok)throw Error("Trainee channel permission setup failed HTTP "+response.status)}}
+ }
  const overwrites=[{id:env.DISCORD_GUILD_ID,type:0,allow:"0",deny:"1024"},...[...employee,...owner,...manager,...trainee].map(r=>({id:r.id,type:0,allow:"68608",deny:"0"}))];
  let channel=matches[0];
- if(channel){const actual=channel.permission_overwrites||[];if(actual.length!==overwrites.length||overwrites.some(o=>!actual.some(a=>a.id===o.id&&a.type===o.type&&a.allow===o.allow&&a.deny===o.deny)))throw Error("Existing LOA channel permissions require review");}
+ if(channel){const actual=channel.permission_overwrites||[];if(actual.some(a=>!overwrites.some(o=>a.id===o.id&&a.type===o.type&&a.allow===o.allow&&a.deny===o.deny))||overwrites.some(o=>o.id!==trainee[0].id&&!actual.some(a=>a.id===o.id&&a.type===o.type&&a.allow===o.allow&&a.deny===o.deny)))throw Error("Existing LOA channel permissions require review");if(!actual.some(a=>a.id===trainee[0].id))channel=await api("/channels/"+channel.id,"PATCH",{permission_overwrites:overwrites});}
  else channel=await api(base+"/channels","POST",{name:"📅・loa-requests",type:0,parent_id:restock.parent_id||null,topic:"Staff leave of absence requests",permission_overwrites:overwrites});
  if(channel.name!=="📅・loa-requests")channel=await api("/channels/"+channel.id,"PATCH",{name:"📅・loa-requests"});
  let role=existing[0];if(role&&(role.managed||role.permissions!=="0"))throw Error("Existing LOA role requires review");
