@@ -57,8 +57,9 @@ async function submit(env,payload,data) {
   if(!business.ok)throw Error("Could not check hiring status");
   const record=await business.json();
   if(record.fields?.hiringOpen?.booleanValue!==true||record.fields?.status?.stringValue==="past")return {error:"Applications are closed",status:403};
-  const name="digital-den_discord_"+payload.discordId;
-  const values={businessId:"digital-den",applicantUid:"discord:"+payload.discordId,discordId:payload.discordId,discordUsername:payload.username||"",name:data.name,contact:data.contact,experience:data.experience,reason:data.reason,availability:data.availability,extraAnswers:data.extraAnswers,status:"pending"};
+  if(!payload&&record.fields?.discordVerificationRequired?.booleanValue!==false)return {error:"Discord verification expired. Please verify again.",status:403};
+  const name=payload?"digital-den_discord_"+payload.discordId:"digital-den_unverified_"+crypto.randomUUID();
+  const values={businessId:"digital-den",applicantUid:payload?"discord:"+payload.discordId:"unverified:"+name,discordId:payload?.discordId||"",discordUsername:payload?.username||"",discordVerified:!!payload,name:data.name,contact:data.contact,experience:data.experience,reason:data.reason,availability:data.availability,extraAnswers:data.extraAnswers,status:"pending"};
   const fields=Object.fromEntries(Object.entries(values).map(([k,v])=>[k,fv(v)]));
   fields.createdAt={timestampValue:new Date().toISOString()};
   // Firestore createDocument fails with ALREADY_EXISTS, preventing duplicate submissions.
@@ -362,8 +363,7 @@ export default {
     if(origin!==ORIGIN)return json({error:"Invalid origin"},403,cors);
     if(Number(request.headers.get("Content-Length")||0)>16000)return json({error:"Application too large"},413,cors);
     try {
-      const body=await request.json(),payload=await readPayload(env.SESSION_SIGNING_SECRET,body.token);
-      if(!payload)return json({error:"Discord verification expired. Please verify again."},403,cors);
+      const body=await request.json(),payload=body.token?await readPayload(env.SESSION_SIGNING_SECRET,body.token):null;
       if(!validate(body.application))return json({error:"Please complete all required fields."},400,cors);
       // Re-check membership at submission time, using the bot token if available.
       // OAuth proof is short-lived and tied to Discord's successful guild membership check.
