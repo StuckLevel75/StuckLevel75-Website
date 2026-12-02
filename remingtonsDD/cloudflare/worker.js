@@ -199,9 +199,9 @@ async function applicationDecision(env,request) {
    const base="/guilds/"+env.DISCORD_GUILD_ID;
    const roles=await api(base+"/roles"),employee=roles.filter(r=>staffRoleName(r)==="sales associate"),trainees=roles.filter(r=>staffRoleName(r)==="trainee");
    if(employee.length!==1||trainees.length>1||employee[0].managed)throw Error("Sales Associate or Trainee role configuration ambiguous");
-   let trainee=trainees[0];if(!trainee)trainee=await api(base+"/roles","POST",{name:"Trainee",color:16711680,permissions:employee[0].permissions});
+   let trainee=trainees[0];if(!trainee)trainee=await api(base+"/roles","POST",{name:"📚 Trainee",color:16711680,permissions:employee[0].permissions});
    if(trainee.managed)throw Error("Trainee role is managed");
-   await api(base+"/roles/"+trainee.id,"PATCH",{color:16711680,permissions:employee[0].permissions});
+   await api(base+"/roles/"+trainee.id,"PATCH",{name:"📚 Trainee",color:16711680,permissions:employee[0].permissions});
    const channels=await api(base+"/channels");
    for(const ch of channels){const overwrites=ch.permission_overwrites||[],source=overwrites.find(o=>o.type===0&&o.id===employee[0].id),target=overwrites.find(o=>o.type===0&&o.id===trainee.id);if(source&&(!target||source.allow!==target.allow||source.deny!==target.deny))await api("/channels/"+ch.id+"/permissions/"+trainee.id,"PUT",{type:0,allow:source.allow,deny:source.deny});else if(!source&&target)await api("/channels/"+ch.id+"/permissions/"+trainee.id,"DELETE")}
    await api(base+"/members/"+id+"/roles/"+trainee.id,"PUT");await api(base+"/members/"+id+"/roles/1572467945097920664","DELETE");roleStatus="assigned";
@@ -428,7 +428,8 @@ async function setupLOA(env){
  if(channel){const actual=channel.permission_overwrites||[];if(actual.length!==overwrites.length||overwrites.some(o=>!actual.some(a=>a.id===o.id&&a.type===o.type&&a.allow===o.allow&&a.deny===o.deny)))throw Error("Existing LOA channel permissions require review");}
  else channel=await api(base+"/channels","POST",{name:"loa-requests",type:0,parent_id:restock.parent_id||null,topic:"Staff leave of absence requests",permission_overwrites:overwrites});
  let role=existing[0];if(role&&(role.managed||role.permissions!=="0"))throw Error("Existing LOA role requires review");
- if(!role)role=await api(base+"/roles","POST",{name:"LOA",color:15105570,permissions:"0",mentionable:false,hoist:false});
+ if(!role)role=await api(base+"/roles","POST",{name:"📅 LOA",color:15105570,permissions:"0",mentionable:false,hoist:false});
+ if(role.name!=="📅 LOA"||role.color!==15105570)role=await api(base+"/roles/"+role.id,"PATCH",{name:"📅 LOA",color:15105570});
  return {ok:true,channelId:channel.id,roleId:role.id};
 }
 async function postRestockPanel(env) {
