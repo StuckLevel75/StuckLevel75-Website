@@ -1,7 +1,7 @@
-const SD_API_URL = 'https://script.google.com/macros/s/AKfycbw8QmZ4jl1ym9RwOlqP5_9XVgQNxAZiyMkA9YVYT9ag4dM-BPHaurTIw0aULBJDL5Xvwg/exec';
+const REMINGTON_API_URL = 'https://script.google.com/macros/s/AKfycbw8QmZ4jl1ym9RwOlqP5_9XVgQNxAZiyMkA9YVYT9ag4dM-BPHaurTIw0aULBJDL5Xvwg/exec';
 
 const state = {
-  apiUrl: SD_API_URL || localStorage.getItem('sd_api_url') || '',
+  apiUrl: REMINGTON_API_URL,
   session: null,
   sessionPin: '',
   bootstrap: null,
@@ -146,7 +146,7 @@ function showLoginNotice(message, url) {
     link.href = safeUrl;
     link.target = '_blank';
     link.rel = 'noopener noreferrer';
-    link.textContent = "Sean's Donuts Cafe Discord";
+    link.textContent = "Remington Holdings Discord";
     notice.appendChild(link);
   }
 
@@ -323,6 +323,9 @@ function openTab(tabKey) {
   if (tabKey === 'settings') loadAdminData();
 }
 
+function remingtonBrand(value) {
+  return typeof value === 'string' ? value.replace(/Sean(?:['’]s)?\s+Donuts(?:\s+Cafe)?/gi, 'Remington Holdings').replace(/🍩/g, 'RH') : value;
+}
 function fillHeader() {
   const employee = getEmployee();
   const settings = state.bootstrap?.settings || {};
@@ -330,11 +333,11 @@ function fillHeader() {
   const theme = settings.theme || {};
   const prefs = state.session?.portalPrefs || {};
 
-  const portalName = settings.portalName || "Sean's Donuts";
+  const portalName = remingtonBrand(settings.portalName) || "Remington Holdings";
   const portalSubtitle = settings.portalSubtitle || 'Employee Portal';
   const bankId = prefs.bankId || settings.bankId || '24596194';
-  const announcement = prefs.announcement || settings.announcement || "Welcome to Sean's Donuts Portal";
-  const logoEmoji = ui.logoEmoji || '🍩';
+  const announcement = remingtonBrand(prefs.announcement || settings.announcement) || "Welcome to Remington Holdings Portal";
+  const logoEmoji = remingtonBrand(ui.logoEmoji) || 'RH';
 
   setText('portalName', portalName);
   setText('portalSubtitle', portalSubtitle);
@@ -345,7 +348,7 @@ function fillHeader() {
 
   setText('loginLogo', logoEmoji);
   setText('brandLogo', logoEmoji);
-  setText('loginTitle', ui.loginTitle || portalName);
+  setText('loginTitle', remingtonBrand(ui.loginTitle) || portalName);
   setText('loginSubtitle', ui.loginSubtitle || 'Sign in with your username or email and PIN.');
 
   setText('welcomeTitle', ui.dashboardTitle || `Welcome, ${employee.name || 'Employee'}`);
@@ -380,7 +383,7 @@ function applyTheme(theme = {}) {
   };
 
   Object.keys(keys).forEach(key => {
-    if (theme[key]) root.style.setProperty(keys[key], theme[key]);
+    const defaults = {"primary":"#82c6ff","primaryDark":"#3978bd","secondary":"#43566f","bg":"#080c13","card":"#101926","text":"#f3f7fc","muted":"#9eacc2","border":"#34445c"}; const legacy = {"primary":["#f28c18","#ff9900"],"primaryDark":["#de7c0c","#d98200"],"secondary":["#6c4330"],"bg":["#fdf4ea"],"card":["#ffffff","#fff"],"text":["#4a2e22"],"muted":["#8a6a5a","#7b675c"],"border":["#edc9a5"]}; const value = theme[key]; root.style.setProperty(keys[key], !value || legacy[key].includes(String(value).toLowerCase()) ? defaults[key] : value);
   });
 }
 
@@ -1801,7 +1804,7 @@ function buildAdCopy(title, text, options = {}) {
   const audience = String(options.audience || '').trim();
   const featuredItem = String(options.featuredItem || '').trim();
   const offer = String(options.offer || '').trim();
-  const cta = String(options.cta || '').trim() || "Stop by Sean's Donuts today";
+  const cta = String(options.cta || '').trim() || "Stop by Remington Holdings today";
   const sale = getActiveSale();
 
   const saleLine = sale.active
@@ -1830,29 +1833,29 @@ function buildAdCopy(title, text, options = {}) {
 }
 
 function defaultAdHeadline(campaign, featuredItem) {
-  const item = featuredItem || 'fresh favorites';
+  const item = featuredItem || 'store favorites';
   if (campaign === 'Limited Time Sale') return `${item} sale is live`;
-  if (campaign === 'New Menu Item') return `New at Sean's Donuts: ${item}`;
-  if (campaign === 'Event') return "Sean's Donuts event update";
-  if (campaign === 'Hiring') return "Sean's Donuts is hiring";
+  if (campaign === 'New Menu Item') return `New at Remington Holdings: ${item}`;
+  if (campaign === 'Event') return "Remington Holdings event update";
+  if (campaign === 'Hiring') return "Remington Holdings is hiring";
   if (campaign === 'Raffle') return "Raffle tickets are available";
-  return `Sean's Donuts: ${item}`;
+  return `Remington Holdings: ${item}`;
 }
 
 function defaultAdBody(campaign, featuredItem, audience) {
   const who = audience ? ` for ${audience}` : '';
-  const item = featuredItem || 'donuts, drinks, and quick bites';
+  const item = featuredItem || 'electronics, gear, and essentials';
   if (campaign === 'Hiring') return `We are looking for reliable crew members${who}.`;
-  if (campaign === 'Raffle') return `Raffle tickets are available with Sean's Donuts orders.`;
-  if (campaign === 'Event') return `We are getting ready for a Sean's Donuts event${who}.`;
+  if (campaign === 'Raffle') return `Raffle tickets are available with Remington Holdings orders.`;
+  if (campaign === 'Event') return `We are getting ready for a Remington Holdings event${who}.`;
   return `Fresh ${item} are ready${who}.`;
 }
 
 function toneOpener(tone) {
   if (tone === 'Hype') return 'Do not miss this one.';
-  if (tone === 'Professional') return 'Sean\'s Donuts has an update for customers.';
+  if (tone === 'Professional') return 'Remington Holdings has an update for customers.';
   if (tone === 'Playful') return 'Fresh, fast, and worth the stop.';
-  return 'Quick Sean\'s Donuts update.';
+  return 'Quick Remington Holdings update.';
 }
 
 function compactLines(lines) {
@@ -1894,7 +1897,7 @@ function buildCustomerAd(base) {
 }
 
 function buildAdTags(base) {
-  const tags = ['#SeansDonuts', '#Cafe', '#Fresh'];
+  const tags = ['#RemingtonHoldings', '#DigitalDen', '#LocalBusiness'];
   if (base.campaign === 'Hiring') tags.push('#Hiring');
   if (base.campaign === 'Raffle') tags.push('#Raffle');
   if (base.featuredItem) tags.push(`#${base.featuredItem.replace(/[^a-z0-9]/gi, '')}`);
@@ -1931,29 +1934,29 @@ function generateAdCopy() {
 function applyAdTemplate(template) {
   const templates = {
     sale: {
-      title: 'Limited-time Sean\'s Donuts sale',
+      title: 'Limited-time Remington Holdings sale',
       campaign: 'Limited Time Sale',
       tone: 'Hype',
-      featuredItem: 'donuts and drinks',
+      featuredItem: 'electronics and gear',
       offer: getActiveSale().active ? `${getActiveSale().percent}% off today` : 'special pricing for a limited time',
       cta: 'Order before the sale ends',
-      text: 'Fresh favorites are ready and the discount applies automatically at checkout.'
+      text: 'New products are available and the discount applies automatically at checkout.'
     },
     event: {
-      title: 'Sean\'s Donuts event service',
+      title: 'Remington Holdings event service',
       campaign: 'Event',
       tone: 'Professional',
       featuredItem: 'event orders',
-      offer: 'fast cafe service for your group',
+      offer: 'business supplies for your group',
       cta: 'Reach out to plan your order',
-      text: 'We can help with quick bites, drinks, and simple cafe service for events.'
+      text: 'We can help with electronics, gear, and essential supplies for events.'
     },
     hiring: {
-      title: 'Sean\'s Donuts is hiring',
+      title: 'Remington Holdings is hiring',
       campaign: 'Hiring',
       tone: 'Friendly',
       featuredItem: 'crew roles',
-      offer: 'join the cafe team',
+      offer: 'join the Digital Den team',
       cta: 'Apply through the Careers page',
       text: 'We are looking for reliable people who can communicate clearly and help customers.'
     },
@@ -1964,7 +1967,7 @@ function applyAdTemplate(template) {
       featuredItem: 'raffle tickets',
       offer: 'ticket sales are open while supplies last',
       cta: 'Ask for tickets with your order',
-      text: 'Grab raffle tickets with your Sean\'s Donuts order and get entered for the next draw.'
+      text: 'Grab raffle tickets with your Remington Holdings order and get entered for the next draw.'
     }
   };
 
@@ -2198,9 +2201,9 @@ function renderSettingsForms() {
   const settings = state.adminData?.settings || {};
   const theme = state.adminData?.theme || state.bootstrap?.settings?.theme || {};
 
-  setValue('settingsPortalName', settings.portalName || '');
+  setValue('settingsPortalName', remingtonBrand(settings.portalName) || '');
   setValue('settingsPortalSubtitle', settings.portalSubtitle || '');
-  setValue('settingsAnnouncement', settings.announcement || '');
+  setValue('settingsAnnouncement', remingtonBrand(settings.announcement) || '');
   setValue('settingsBankId', settings.bankId || '');
   setValue('settingsDiscordInviteUrl', settings.discordInviteUrl || '');
   setValue('settingsMileageRate', settings.mileageRate || 50);
