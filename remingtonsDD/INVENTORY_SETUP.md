@@ -1,0 +1,2 @@
+# Inventory
+Owner-only catalog. Use Update Discord to find and validate the existing stock-list and price-list channels, or enter channel IDs in Inventory. No empty lists are published. Restock reports update quantities; price changes are owner-only. Public lists contain names and prices, never quantities. Existing setup action has been retired after the stock channel was created. The existing LOA scheduled task is preserved.
