@@ -1,0 +1,5 @@
+# Digital Den inventory — review build
+
+No deployment or Discord changes have been made. The new module uses a private Firestore collection, a fixed authenticated owner endpoint, and the existing signed restock interactions. Configure channel IDs and actual products before enabling publication. Staff report remaining stock in a restock request; management enters the new total when completing it. Public messages contain names and prices only. Quantity is a last-reported count, not sales tracking. Discord list publication checks private-channel view overwrites, uses the bot's own marked messages, and edits rather than reposts. 
+
+Review items before production: mocked and actual sandbox integration tests, permission review (including staff and bot visibility), completion for old records, retry/reconciliation after a partial Discord send, message update tests, and private/public channel IDs. Existing LOA and application/auth code must stay unchanged.

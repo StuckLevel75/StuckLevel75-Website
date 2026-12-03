@@ -1,3 +1,4 @@
+import {makeInventory,quantity} from "./inventory.mjs";
 // Deploy this file to Cloudflare Worker digital-den-auth (not GitHub Pages).
 // Required secrets: DISCORD_CLIENT_SECRET, FIREBASE_SERVICE_ACCOUNT, SESSION_SIGNING_SECRET (random 32+ chars).
 // Required text vars: DISCORD_CLIENT_ID, DISCORD_GUILD_ID, WEBSITE_URL.
@@ -330,13 +331,14 @@ async function handleAnnouncement(env,request) {
 const RESTOCK_CHANNEL="1572372357748891648";
 const RESTOCK_MANAGER_ROLE="1572372322092974154";
 const RESTOCK_COLLECTION="digitalDenRestockRequests";
+const inventory=makeInventory({firebaseToken,firestoreRoot,discord:loaAPI,staffRoleName,restockChannel:RESTOCK_CHANNEL});
 const restockReply=(data,status=200)=>json(data,status);
 const restockMessage=(content,ephemeral=true)=>({type:4,data:{content,flags:ephemeral?64:0,allowed_mentions:{parse:[]}}});
 function restockButtons(id,status) {
  return [{type:1,components:["approved","denied","restocked"].map(action=>({type:2,style:action==="approved"?3:action==="denied"?4:1,label:action==="approved"?"Approve":action==="denied"?"Deny":"Restocked",custom_id:"restock:"+action+":"+id,disabled:status!=="pending"&&!(status==="approved"&&action==="restocked")}))}];
 }
 function restockEmbed(item) {
- return [{title:"Restock Request",color:item.status==="restocked"?0x2ecc71:item.status==="denied"?0xe74c3c:0x9d55db,fields:[{name:"Item",value:item.item},{name:"Requested by",value:"<@"+item.requester+">"},{name:"Status",value:item.status.charAt(0).toUpperCase()+item.status.slice(1)}],footer:{text:"Remington's Digital Den"}}];
+ return [{title:"Restock Request",color:item.status==="restocked"?0x2ecc71:item.status==="denied"?0xe74c3c:0x9d55db,fields:[{name:"Item",value:item.item},...(item.reportedQuantity!==undefined&&item.reportedQuantity!==null?[{name:"Remaining stock",value:String(item.reportedQuantity)}]:[]),{name:"Requested by",value:"<@"+item.requester+">"},{name:"Status",value:item.status.charAt(0).toUpperCase()+item.status.slice(1)}],footer:{text:"Remington's Digital Den"}}];
 }
 async function restockFirestore(env,id,method="GET",value) {
  const access=await firebaseToken(env),url=firestoreRoot+"/"+RESTOCK_COLLECTION+"/"+encodeURIComponent(id);
@@ -466,6 +468,10 @@ async function loaTick(env){
  }while(page);
 }
 
+async function inventoryInteractionReply(i,content){
+ const response=await fetch("https://discord.com/api/v10/webhooks/"+i.application_id+"/"+i.token+"/messages/@original",{method:"PATCH",headers:{"Content-Type":"application/json"},body:JSON.stringify({content,allowed_mentions:{parse:[]}})});
+ if(!response.ok)console.error("Inventory interaction reply",response.status);
+}
 async function restockInteraction(request,env,ctx) {
  if(Number(request.headers.get("Content-Length")||0)>16000)return restockReply({error:"Payload too large"},413);
  const raw=await request.text();
@@ -476,20 +482,60 @@ async function restockInteraction(request,env,ctx) {
  if(i.guild_id!==env.DISCORD_GUILD_ID||i.channel_id!==RESTOCK_CHANNEL)return restockReply(restockMessage("This feature is only available in the Restock channel."));
  const id=i.data?.custom_id||"";
  if(i.type===3&&id==="restock:open"){
-  return restockReply({type:9,data:{custom_id:"restock:submit",title:"Request Restock",components:[{type:1,components:[{type:4,custom_id:"item",label:"Item to restock",style:1,min_length:1,max_length:120,required:true,placeholder:"e.g. Laptops"}]}]}});
+  return restockReply({type:9,data:{custom_id:"restock:submit",title:"Request Restock",components:[{type:1,components:[{type:4,custom_id:"item",label:"Item to restock",style:1,min_length:1,max_length:120,required:true,placeholder:"e.g. Laptops"}]},{type:1,components:[{type:4,custom_id:"remaining",label:"Current remaining stock",style:1,min_length:1,max_length:7,required:true,placeholder:"e.g. 3"}]}]}});
  }
  if(i.type===5&&id==="restock:submit"){
-  const item=i.data?.components?.[0]?.components?.[0]?.value?.trim();
+  const values=Object.fromEntries((i.data.components||[]).flatMap(row=>row.components||[]).map(x=>[x.custom_id,x.value?.trim()]));
+  const item=values.item;
   if(!item||item.length>120)return restockReply(restockMessage("Enter a valid item name."));
-  const requester=restockUser(i),requestId=crypto.randomUUID(),record={item,requester,status:"pending",createdAt:new Date().toISOString(),messageId:""};
-  try {
-   const message=await discordAnnouncement(env,"restock","","POST",{content:"<@&"+RESTOCK_MANAGER_ROLE+"> New restock request",embeds:restockEmbed(record),components:restockButtons(requestId,"pending"),allowed_mentions:{parse:[],roles:[RESTOCK_MANAGER_ROLE]}});
-   record.messageId=message.id;
-   await restockFirestore(env,requestId,"PATCH",record);
-   return restockReply(restockMessage("Restock request submitted."));
-  }catch(e){console.error("Restock submit",e.message);return restockReply(restockMessage("Could not save the request. Please tell a manager."))}
+  ctx.waitUntil((async()=>{
+   let messageText;
+   try{
+    if(!await inventory.permitted(env,i))throw Error("Only staff can submit restock requests.");
+    const requestId=String(i.id),record={item,requester:restockUser(i),status:"pending",createdAt:new Date().toISOString(),messageId:""};
+    const current=await inventory.get(env);
+    let entry=record;
+    if(current.state.items.length){
+     quantity(values.remaining);
+     const updated=await inventory.report(env,{item,remaining:values.remaining,record,requestId,actor:record.requester});
+     if(updated)entry=updated;
+     else {entry={...record,reportedQuantity:String(quantity(values.remaining))};await restockFirestore(env,requestId,"PATCH",entry)}
+    }else{if(values.remaining!==undefined)entry={...record,reportedQuantity:String(quantity(values.remaining))};await restockFirestore(env,requestId,"PATCH",entry)}
+    const msg=await discordAnnouncement(env,"restock","","POST",{content:"<@&"+RESTOCK_MANAGER_ROLE+"> New restock request",embeds:restockEmbed(entry),components:restockButtons(requestId,"pending"),allowed_mentions:{parse:[],roles:[RESTOCK_MANAGER_ROLE]}});
+    entry.messageId=msg.id;await restockFirestore(env,requestId,"PATCH",entry);
+    messageText="Restock request submitted.";
+    if(entry.inventoryProductId){try{const result=await inventory.sync(env);if(!result.ok)messageText+=" Stock saved; Discord list update pending."}catch{messageText+=" Stock saved; Discord list update pending."}}
+   }catch(e){console.error("Inventory restock submit",e.message);messageText="Could not complete the restock request. Check whether it was saved before retrying."}
+   await inventoryInteractionReply(i,messageText);
+  })());
+  return restockReply({type:5,data:{flags:64}});
  }
- const match=/^restock:(approved|denied|restocked):([a-f0-9-]{36})$/.exec(id);
+ if(i.type===3&&/^restock:restocked:([a-f0-9-]{36}|\d{17,22})$/.test(id)){
+  if(!isRestockManager(i,env))return restockReply(restockMessage("Only managers can update restock requests."));
+  const key=id.split(":")[2];
+  return restockReply({type:9,data:{custom_id:"restock:complete:"+key+":"+i.message.id,title:"Complete Restock",components:[{type:1,components:[{type:4,custom_id:"quantity",label:"New total stock quantity",style:1,min_length:1,max_length:7,required:true}]}]}});
+ }
+ const complete=/^restock:complete:([a-f0-9-]{36}|\d{17,22}):(\d{17,22})$/.exec(id);
+ if(i.type===5&&complete){
+  if(!isRestockManager(i,env))return restockReply(restockMessage("Only managers can complete requests."));
+  ctx.waitUntil((async()=>{
+   let messageText;
+   try{
+    const [,requestId,messageId]=complete,doc=await restockFirestore(env,requestId),record=fromFields(doc?.fields);
+    if(record.status!=="approved"||record.messageId!==messageId)throw Error("Approve the request first, or it has already been handled.");
+    const amount=quantity(i.data?.components?.[0]?.components?.[0]?.value);
+    const next={...record,status:"restocked",restockedQuantity:String(amount),handledBy:restockUser(i),updatedAt:new Date().toISOString()};
+    if(record.inventoryProductId)await inventory.report(env,{productId:record.inventoryProductId,remaining:amount,record:next,requestId,requestDoc:doc,completion:true});
+    else await restockFirestore(env,requestId,"PATCH",next);
+    messageText="Restock completed.";
+    try{await discordAnnouncement(env,"restock",messageId,"DELETE")}catch{messageText+=" The completed request message could not be removed."}
+    if(record.inventoryProductId){try{const result=await inventory.sync(env);if(!result.ok)messageText+=" Stock saved; Discord list update pending."}catch{messageText+=" Stock saved; Discord list update pending."}}
+   }catch(e){console.error("Inventory restock complete",e.message);messageText="Could not complete restock. "+e.message}
+   await inventoryInteractionReply(i,messageText);
+  })());
+  return restockReply({type:5,data:{flags:64}});
+ }
+ const match=/^restock:(approved|denied):([a-f0-9-]{36}|\d{17,22})$/.exec(id);
  if(i.type===3&&match){
   if(!isRestockManager(i,env))return restockReply(restockMessage("Only managers can update restock requests."));
   const [,action,requestId]=match;
@@ -560,10 +606,23 @@ export default {
   const adminRoute=url.pathname.startsWith("/admin/");
   const adminOriginAllowed=origin===ORIGIN||(adminRoute&&origin===remingtonOrigin);
   const cors={"Access-Control-Allow-Origin":adminRoute&&origin===remingtonOrigin?remingtonOrigin:ORIGIN,"Vary":"Origin","Access-Control-Allow-Methods":"GET, POST, PATCH, DELETE, OPTIONS","Access-Control-Allow-Headers":"Content-Type, Authorization"};
-  if((["/submit","/contact","/admin/bot-check","/admin/application-decision","/admin/application-link","/admin/application-receipt","/admin/loa-setup"].includes(url.pathname)||url.pathname.startsWith("/admin/announcements")||url.pathname==="/admin/restock-panel")&&request.method==="OPTIONS")return new Response(null,{status:204,headers:cors});
+  if((["/submit","/contact","/admin/bot-check","/admin/application-decision","/admin/application-link","/admin/application-receipt","/admin/loa-setup"].includes(url.pathname)||url.pathname.startsWith("/admin/announcements")||url.pathname==="/admin/restock-panel"||url.pathname==="/admin/inventory")&&request.method==="OPTIONS")return new Response(null,{status:204,headers:cors});
   if(url.pathname==="/discord/interactions"&&request.method==="POST")return restockInteraction(request,env,ctx);
   if(url.pathname==="/")return new Response("Digital Den Discord verification service is running.");
   if(!env.DISCORD_CLIENT_ID||!env.DISCORD_CLIENT_SECRET||!env.DISCORD_GUILD_ID||!env.SESSION_SIGNING_SECRET||!env.FIREBASE_SERVICE_ACCOUNT)return json({error:"Service not configured"},503);
+  if(url.pathname==="/admin/inventory"&&["GET","POST"].includes(request.method)){
+   if(!adminOriginAllowed)return json({error:"Invalid origin"},403,cors);
+   const authorization=request.headers.get("Authorization")||"";
+   if(!authorization.startsWith("Bearer ")||!await verifyAdminToken(env,authorization.slice(7)))return json({error:"Administrator access required"},403,cors);
+   try{
+    if(request.method==="GET")return json((await inventory.get(env)).state,200,cors);
+    const body=await request.json();
+    if(body.action==="sync"){const result=await inventory.sync(env);return json(result,result.ok?200:409,cors)}
+    const state=await inventory.save(env,body);
+    let syncResult;try{syncResult=await inventory.sync(env)}catch(e){syncResult={ok:false,error:e.message}}
+    return json({state,sync:syncResult},200,cors);
+   }catch(e){return json({error:e.message},400,cors)}
+  }
   if(url.pathname==="/admin/application-receipt"&&request.method==="POST"){
    if(!adminOriginAllowed)return json({error:"Invalid origin"},403,cors);
    const authorization=request.headers.get("Authorization")||"";
