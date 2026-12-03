@@ -75,3 +75,34 @@ body a:focus-visible,body button:focus-visible,body input:focus-visible,body tex
 @media(max-width:520px){.dd-admin-tabs a{flex:1;padding:12px 10px}}
 
 .dd-admin-top{max-width:1160px;margin:0 auto;padding:22px 24px 0}.dd-admin-top .dd-admin-tabs{margin:0;padding:0 0 18px}.dd-admin-top .dd-admin-tabs a{min-width:180px}@media(max-width:520px){.dd-admin-top{padding:18px 20px 0}.dd-admin-top .dd-admin-tabs a{min-width:0}}
+
+/* Holdings visual standard. Shared by every Digital Den frontend. */
+:root{--dd-bg:#080c13;--dd-surface:#101926;--dd-surface-raised:#172233;--dd-purple:#c9a3ff;--dd-purple-strong:#8152b8;--dd-text:#f3f7fc;--dd-muted:#a4b2c8;--dd-border:#34445c;--accent:#c9a3ff;--border:#34445c}
+body.rh-business{background:radial-gradient(ellipse at 80% 15%,#28203c 0,transparent 45%),#080c13!important;color:#f3f7fc!important;font-family:Inter,system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif!important;line-height:1.6}
+body.rh-business>header.dd-header{background:#090e16!important;border-bottom:1px solid #27374c!important}
+body.rh-business .dd-header .dd-inner{width:min(1140px,calc(100% - 48px));max-width:none;margin:auto;min-height:86px;padding:10px 0;gap:24px;align-items:center}
+body.rh-business .dd-header .dd-brand{display:flex!important;align-items:center;gap:13px;letter-spacing:.1em!important;font-size:17px!important;font-weight:800!important;white-space:normal}
+body.rh-business .dd-brand img{width:64px;height:64px;object-fit:cover;border-radius:50%;flex:none}
+body.rh-business .dd-brand .rh-wordmark{display:block!important;color:#f3f7fc!important;font-size:17px!important;line-height:1.25}
+body.rh-business .dd-brand .rh-wordmark small{display:block;font-size:10px;color:#6dbbff;letter-spacing:.36em;margin-top:3px}
+body.rh-business .dd-header .dd-nav{gap:24px}
+body.rh-business .dd-header .dd-nav a{font-weight:650!important;font-size:14px!important}
+body.rh-business .dd-header .dd-nav a:hover,body.rh-business .dd-header .dd-nav a[aria-current=page]{color:#c9a3ff!important}
+body.rh-business .dd-header .dd-nav .dd-staff{background:transparent!important;border:1px solid #43566f!important;border-radius:8px;padding:12px 20px}
+body.rh-business>main{width:min(1140px,calc(100% - 48px))!important;max-width:none!important;padding-left:0!important;padding-right:0!important}
+body.rh-business>main h1{letter-spacing:-.045em;line-height:1.1}
+body.rh-business>main .hero{padding:72px 0 55px}
+body.rh-business:has(#application-form)>main .hero{background:linear-gradient(125deg,#211c32,#101926)!important;padding:32px;border:1px solid #34445c!important}
+body.rh-business>main .form-card,body.rh-business>main .panel,body.rh-business>main .application,body.rh-business>main .inquiry,body.rh-business>main .tile,body.rh-business>main .stat{background:#101926!important;border-color:#34445c!important;border-radius:16px!important}
+body.rh-business>main input,body.rh-business>main textarea,body.rh-business>main select{background:#0b111d!important;border-color:#43566f!important;border-radius:8px!important}
+body.rh-business>main button:not(.secondary):not(.danger):not(.business-tab):not(.tab-button),body.rh-business>main .button:not(.alt){background:#c9a3ff!important;color:#170a2b!important;border-color:transparent!important;border-radius:8px!important;font-weight:750!important}
+body.rh-business>main button.danger{background:#702c44!important;color:#fff!important;border-color:#a74b78!important}
+body.rh-business>main .button.alt{background:transparent!important;color:#f3f7fc;border:1px solid #43566f;border-radius:8px}
+body.rh-business>main .product{background:#172233!important;border-color:#34445c!important;border-radius:8px!important}
+body.rh-business>main section.content{border-color:#27374c;padding:48px 0 56px}
+body.rh-business>main .tiles{grid-template-columns:repeat(2,minmax(0,1fr));gap:16px}
+body.rh-business>footer.dd-footer{border-color:#27374c!important;color:#9eacc2!important;font-size:12px!important;padding:22px 24px!important}
+body.rh-business>main .eyebrow,body.rh-business>main .label,body.rh-business>main .small-label{color:#c9a3ff!important}
+body.rh-business .dd-admin-top{max-width:1140px}
+@media(max-width:720px){body.rh-business .dd-header .dd-inner,body.rh-business>main{width:calc(100% - 32px)!important}body.rh-business .dd-header .dd-inner{gap:12px;padding:12px 0}body.rh-business .dd-header .dd-nav{gap:14px}body.rh-business>main .hero{padding:52px 0 36px}body.rh-business>main .tiles{grid-template-columns:1fr}}
+@media(prefers-reduced-motion:reduce){html{scroll-behavior:auto}}
