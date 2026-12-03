@@ -599,7 +599,7 @@ async function postRestockPanel(env) {
 }
 
 export default {
- async scheduled(event,env,ctx){ctx.waitUntil(loaTick(env))},
+ async scheduled(event,env,ctx){ctx.waitUntil(loaTick(env));ctx.waitUntil(inventory.syncIfNeeded(env).catch(e=>console.error("Inventory sync retry",e.message)))},
  async fetch(request,env,ctx) {
   const url=new URL(request.url),origin=request.headers.get("Origin");
   const remingtonOrigin="https://remington.stucklevel75.com";

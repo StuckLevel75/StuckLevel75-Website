@@ -6,7 +6,7 @@ export function catalogRow(input,previous){
  const name=String(input.name||"").trim(),price=String(input.price??"").trim();
  if(!name||name.length>48||/[\r\n\u0000-\u001f]/.test(name))throw Error("Enter a product name up to 48 characters.");
  if(!/^\d{1,7}(?:\.\d{1,2})?$/.test(price))throw Error("Enter a valid price.");
- return {id:previous?.id||crypto.randomUUID(),name,priceCents:Math.round(Number(price)*100),low:quantity(input.low??"5"),quantity:previous?.quantity??(String(input.quantity??"").trim()===""?null:quantity(input.quantity)),reportedAt:previous?.reportedAt??null,visible:input.visible!==false};
+ return {id:previous?.id||crypto.randomUUID(),name,priceCents:Math.round(Number(price)*100),low:quantity(input.low??"5"),quantity:previous?previous.quantity:(String(input.quantity??"").trim()===""?null:quantity(input.quantity)),reportedAt:previous?.reportedAt??null,visible:input.visible!==false};
 }
 const money=c=>"$"+(c/100).toLocaleString("en-US",{minimumFractionDigits:c%100?2:0,maximumFractionDigits:2});
 const safeName=n=>n.replace(/([\\\x60*_~|<>@])/g,"\\$1");
@@ -74,27 +74,30 @@ export function makeInventory({firebaseToken,firestoreRoot,discord,staffRoleName
   throw Error("Unknown inventory action.");
  }
  async function sync(env){
-  const {doc,state}=await get(env);
+  const {state}=await get(env);
   if(!state.staffChannel||!state.publicChannel)return {ok:false,error:"Configure the stock and public price list channels first."};
   const pubDoc=await read(env,syncPath),pub=data(pubDoc)||{};
   if(pub.lease&&pub.expires>Date.now())return {ok:false,error:"A Discord sync is in progress. Try again shortly."};
+  if(!state.items.length&&!pub.staff?.id&&!pub.public?.id)return {ok:true,empty:true};
   const lease=crypto.randomUUID();
-  await commit(env,[write(syncPath,{...pub,lease,expires:Date.now()+60000},pubDoc)]);
-  let saved={...pub,lease,expires:Date.now()+60000};
+  await commit(env,[write(syncPath,{...pub,lease,expires:Date.now()+120000},pubDoc)]);
+  let saved={...pub,lease,expires:Date.now()+120000};
   async function persist(){
    const current=await read(env,syncPath);
    if(data(current)?.lease!==lease)throw Error("Discord sync lease expired.");
    await commit(env,[write(syncPath,saved,current)]);
   }
   try{
-   const {bot}=await channels(env,state);
-   const bodies=inventoryMessages(state.items);
-   for(const [key,channel] of [["staff",state.staffChannel],["public",state.publicChannel]]){
+   const latest=(await get(env)).state;
+   const {bot}=await channels(env,latest);
+   const bodies=inventoryMessages(latest.items);
+   for(const [key,channel] of [["staff",latest.staffChannel],["public",latest.publicChannel]]){
     const body=bodies[key],signature=JSON.stringify(body),existing=saved[key];
     if(existing?.signature===signature&&existing.channel===channel&&existing.id)continue;
     const marker=body.embeds[0].footer.text;
-    const messages=await discord(env,"/channels/"+channel+"/messages?limit=100");
-    const message=messages.find(m=>m.author?.id===bot.id&&m.embeds?.some(e=>e.footer?.text===marker));
+    let message;
+    if(existing?.id&&existing.channel===channel){try{const savedMessage=await discord(env,"/channels/"+channel+"/messages/"+existing.id);if(savedMessage?.author?.id===bot.id&&savedMessage.embeds?.some(e=>e.footer?.text===marker))message=savedMessage;else throw Error("Stored message does not belong to the inventory list.");}catch(e){if(!String(e.message).includes("HTTP 404"))throw e;}}
+    if(!message){const messages=await discord(env,"/channels/"+channel+"/messages?limit=100");message=messages.find(m=>m.author?.id===bot.id&&m.embeds?.some(e=>e.footer?.text===marker));}
     let updated;
     if(message)updated=await discord(env,"/channels/"+channel+"/messages/"+message.id,"PATCH",body);
     else if(existing?.id&&existing.channel===channel){throw Error("Existing list message not found in recent messages. Review it before republishing.");}
@@ -120,5 +123,14 @@ export function makeInventory({firebaseToken,firestoreRoot,discord,staffRoleName
   const roles=await discord(env,"/guilds/"+env.DISCORD_GUILD_ID+"/roles");
   return (i.member?.roles||[]).some(id=>staffRoles(roles).includes(id))||(BigInt(i.member?.permissions||"0")&8n)!==0n;
  }
- return {get,save,sync,report,permitted};
+ async function syncIfNeeded(env){
+  const {state}=await get(env);
+  if(!state.staffChannel||!state.publicChannel)return;
+  const pub=data(await read(env,syncPath))||{};
+  if(!state.items.length&&!pub.staff?.id&&!pub.public?.id)return;
+  const bodies=inventoryMessages(state.items);
+  if(pub.staff?.signature===JSON.stringify(bodies.staff)&&pub.public?.signature===JSON.stringify(bodies.public))return;
+  return sync(env);
+ }
+ return {get,save,sync,report,permitted,syncIfNeeded};
 }
