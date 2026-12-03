@@ -383,7 +383,7 @@ function applyTheme(theme = {}) {
   };
 
   Object.keys(keys).forEach(key => {
-    const defaults = {"primary":"#82c6ff","primaryDark":"#3978bd","secondary":"#43566f","bg":"#080c13","card":"#101926","text":"#f3f7fc","muted":"#9eacc2","border":"#34445c"}; const legacy = {"primary":["#f28c18","#ff9900"],"primaryDark":["#de7c0c","#d98200"],"secondary":["#6c4330"],"bg":["#fdf4ea"],"card":["#ffffff","#fff"],"text":["#4a2e22"],"muted":["#8a6a5a","#7b675c"],"border":["#edc9a5"]}; const value = theme[key]; root.style.setProperty(keys[key], !value || legacy[key].includes(String(value).toLowerCase()) ? defaults[key] : value);
+    const defaults = {"primary":"#c6a0ff","primaryDark":"#865ab6","secondary":"#4b425c","bg":"#0b0e16","card":"#141722","text":"#f3f7fc","muted":"#9eacc2","border":"#333041"}; const legacy = {"primary":["#f28c18","#ff9900","#82c6ff"],"primaryDark":["#de7c0c","#d98200","#3978bd"],"secondary":["#6c4330"],"bg":["#fdf4ea"],"card":["#ffffff","#fff"],"text":["#4a2e22"],"muted":["#8a6a5a","#7b675c"],"border":["#edc9a5"]}; const value = theme[key]; root.style.setProperty(keys[key], !value || legacy[key].includes(String(value).toLowerCase()) ? defaults[key] : value);
   });
 }
 

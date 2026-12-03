@@ -106,3 +106,15 @@ body.rh-business>main .eyebrow,body.rh-business>main .label,body.rh-business>mai
 body.rh-business .dd-admin-top{max-width:1140px}
 @media(max-width:720px){body.rh-business .dd-header .dd-inner,body.rh-business>main{width:calc(100% - 32px)!important}body.rh-business .dd-header .dd-inner{gap:12px;padding:12px 0}body.rh-business .dd-header .dd-nav{gap:14px}body.rh-business>main .hero{padding:52px 0 36px}body.rh-business>main .tiles{grid-template-columns:1fr}}
 @media(prefers-reduced-motion:reduce){html{scroll-behavior:auto}}
+
+/* Approved neutral/purple theme: presentation only. */
+body.rh-business{background:radial-gradient(ellipse at 80% 15%,#231a32 0,transparent 45%),#0b0e16!important}
+body.rh-business>header.dd-header{background:#0b0e16!important;border-color:#292737!important}
+body.rh-business .dd-brand .rh-wordmark small{color:#c6a0ff}
+body.rh-business .dd-header .dd-nav .dd-staff{border-color:#4b425c!important}
+body.rh-business>main .form-card,body.rh-business>main .panel,body.rh-business>main .application,body.rh-business>main .inquiry,body.rh-business>main .tile,body.rh-business>main .stat{background:#141722!important;border-color:#333041!important}
+body.rh-business>main input,body.rh-business>main textarea,body.rh-business>main select{background:#0b0e16!important;border-color:#393747!important}
+body.rh-business>main button:disabled{opacity:.5;cursor:not-allowed}
+body.rh-business>main a:not(.button){color:#c6a0ff}
+body.rh-business>main a.tile{color:#f3f7fc}
+body.rh-business>main .button.alt{border-color:#4b425c}
