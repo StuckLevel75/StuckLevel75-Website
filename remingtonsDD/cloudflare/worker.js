@@ -547,6 +547,35 @@ async function setupLOA(env){
  if(trainee.length===1&&!trainee[0].managed&&trainee[0].name!=="📚 Trainee")await api(base+"/roles/"+trainee[0].id,"PATCH",{name:"📚 Trainee"});
  return {ok:true,channelId:channel.id,roleId:role.id};
 }
+async function setupStockChannel(env,api=loaAPI){
+ const base="/guilds/"+env.DISCORD_GUILD_ID;
+ const [roles,channels,bot]=await Promise.all([api(env,base+"/roles"),api(env,base+"/channels"),api(env,"/users/@me")]);
+ const staff=["store owner","store manager","sales associate","trainee"].map(name=>{
+  const found=roles.filter(r=>staffRoleName(r)===name);
+  if(found.length!==1)throw Error("Expected one "+name+" role. Review Discord roles.");
+  return found[0].id;
+ });
+ const restock=channels.find(c=>c.id===RESTOCK_CHANNEL&&c.type===0);
+ if(!restock)throw Error("Existing staff restock channel not found.");
+ const matches=channels.filter(c=>String(c.name||"").normalize("NFKC").replace(/^[^a-z]+/i,"").toLowerCase()==="stock-list");
+ if(matches.length>1)throw Error("Multiple stock-list channels exist. Review them before continuing.");
+ const overwrites=[{id:env.DISCORD_GUILD_ID,type:0,allow:"0",deny:"1024"},...staff.map(id=>({id,type:0,allow:"66560",deny:"2048"})),{id:bot.id,type:1,allow:"84992",deny:"0"}];
+ function verify(channel){
+  if(channel.type!==0||channel.parent_id!==restock.parent_id)throw Error("Existing stock-list is not in the staff restock category.");
+  const actual=channel.permission_overwrites||[];
+  const everyone=actual.find(o=>o.id===env.DISCORD_GUILD_ID&&o.type===0);
+  if(!everyone||(BigInt(everyone.deny)&1024n)===0n||(BigInt(everyone.allow)&1024n)!==0n)throw Error("Stock-list is not private.");
+  for(const o of actual)if((BigInt(o.allow)&1024n)!==0n&&!(o.type===0&&staff.includes(o.id))&&!(o.type===1&&o.id===bot.id))throw Error("Stock-list has unexpected viewing permissions.");
+  for(const id of staff)if(!actual.some(o=>o.type===0&&o.id===id&&(BigInt(o.allow)&66560n)===66560n&&(BigInt(o.deny)&1024n)===0n))throw Error("A staff role cannot read the stock list.");
+  if(!actual.some(o=>o.type===1&&o.id===bot.id&&(BigInt(o.allow)&84992n)===84992n))throw Error("Bot cannot publish to the stock list.");
+  return channel;
+ }
+ if(matches.length){const channel=verify(matches[0]);return {ok:true,existing:true,channelId:channel.id};}
+ const channel=await api(env,base+"/channels","POST",{name:"stock-list",type:0,parent_id:restock.parent_id||null,topic:"Digital Den staff inventory — last reported quantities and prices.",permission_overwrites:overwrites});
+ const checked=verify(channel);
+ return {ok:true,existing:false,channelId:checked.id};
+}
+
 async function postRestockPanel(env) {
  const result=await discordAnnouncement(env,"restock","","POST",{embeds:[{title:"Staff Restock Requests",description:"Need something restocked? Click the button below and enter the item name.",color:0x9d55db}],components:[{type:1,components:[{type:2,style:1,label:"Request Restock",custom_id:"restock:open",emoji:{name:"📦"}}]}],allowed_mentions:{parse:[]}});
  return {ok:true,messageId:result.id};
@@ -560,10 +589,16 @@ export default {
   const adminRoute=url.pathname.startsWith("/admin/");
   const adminOriginAllowed=origin===ORIGIN||(adminRoute&&origin===remingtonOrigin);
   const cors={"Access-Control-Allow-Origin":adminRoute&&origin===remingtonOrigin?remingtonOrigin:ORIGIN,"Vary":"Origin","Access-Control-Allow-Methods":"GET, POST, PATCH, DELETE, OPTIONS","Access-Control-Allow-Headers":"Content-Type, Authorization"};
-  if((["/submit","/contact","/admin/bot-check","/admin/application-decision","/admin/application-link","/admin/application-receipt","/admin/loa-setup"].includes(url.pathname)||url.pathname.startsWith("/admin/announcements")||url.pathname==="/admin/restock-panel")&&request.method==="OPTIONS")return new Response(null,{status:204,headers:cors});
+  if((["/submit","/contact","/admin/bot-check","/admin/application-decision","/admin/application-link","/admin/application-receipt","/admin/loa-setup"].includes(url.pathname)||url.pathname.startsWith("/admin/announcements")||url.pathname==="/admin/restock-panel"||url.pathname==="/admin/stock-channel")&&request.method==="OPTIONS")return new Response(null,{status:204,headers:cors});
   if(url.pathname==="/discord/interactions"&&request.method==="POST")return restockInteraction(request,env,ctx);
   if(url.pathname==="/")return new Response("Digital Den Discord verification service is running.");
   if(!env.DISCORD_CLIENT_ID||!env.DISCORD_CLIENT_SECRET||!env.DISCORD_GUILD_ID||!env.SESSION_SIGNING_SECRET||!env.FIREBASE_SERVICE_ACCOUNT)return json({error:"Service not configured"},503);
+  if(url.pathname==="/admin/stock-channel"&&request.method==="POST"){
+   if(!adminOriginAllowed)return json({error:"Invalid origin"},403,cors);
+   const authorization=request.headers.get("Authorization")||"";
+   if(!authorization.startsWith("Bearer ")||!await verifyAdminToken(env,authorization.slice(7)))return json({error:"Administrator access required"},403,cors);
+   try{return json(await setupStockChannel(env),200,cors)}catch(e){console.error("Stock channel setup",e.message);return json({error:e.message},409,cors)}
+  }
   if(url.pathname==="/admin/application-receipt"&&request.method==="POST"){
    if(!adminOriginAllowed)return json({error:"Invalid origin"},403,cors);
    const authorization=request.headers.get("Authorization")||"";
