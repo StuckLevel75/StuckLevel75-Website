@@ -556,13 +556,16 @@ export default {
  async scheduled(event,env,ctx){ctx.waitUntil(loaTick(env))},
  async fetch(request,env,ctx) {
   const url=new URL(request.url),origin=request.headers.get("Origin");
-  const cors={"Access-Control-Allow-Origin":ORIGIN,"Vary":"Origin","Access-Control-Allow-Methods":"GET, POST, PATCH, DELETE, OPTIONS","Access-Control-Allow-Headers":"Content-Type, Authorization"};
+  const remingtonOrigin="https://remington.stucklevel75.com";
+  const adminRoute=url.pathname.startsWith("/admin/");
+  const adminOriginAllowed=origin===ORIGIN||(adminRoute&&origin===remingtonOrigin);
+  const cors={"Access-Control-Allow-Origin":adminRoute&&origin===remingtonOrigin?remingtonOrigin:ORIGIN,"Vary":"Origin","Access-Control-Allow-Methods":"GET, POST, PATCH, DELETE, OPTIONS","Access-Control-Allow-Headers":"Content-Type, Authorization"};
   if((["/submit","/contact","/admin/bot-check","/admin/application-decision","/admin/application-link","/admin/application-receipt","/admin/loa-setup"].includes(url.pathname)||url.pathname.startsWith("/admin/announcements")||url.pathname==="/admin/restock-panel")&&request.method==="OPTIONS")return new Response(null,{status:204,headers:cors});
   if(url.pathname==="/discord/interactions"&&request.method==="POST")return restockInteraction(request,env,ctx);
   if(url.pathname==="/")return new Response("Digital Den Discord verification service is running.");
   if(!env.DISCORD_CLIENT_ID||!env.DISCORD_CLIENT_SECRET||!env.DISCORD_GUILD_ID||!env.SESSION_SIGNING_SECRET||!env.FIREBASE_SERVICE_ACCOUNT)return json({error:"Service not configured"},503);
   if(url.pathname==="/admin/application-receipt"&&request.method==="POST"){
-   if(origin!==ORIGIN)return json({error:"Invalid origin"},403,cors);
+   if(!adminOriginAllowed)return json({error:"Invalid origin"},403,cors);
    const authorization=request.headers.get("Authorization")||"";
    if(!authorization.startsWith("Bearer ")||!await verifyAdminToken(env,authorization.slice(7)))return json({error:"Administrator access required"},403,cors);
    try{
@@ -583,38 +586,38 @@ export default {
    }catch(e){console.error("Manual receipt",e.message);return json({error:"Could not send receipt. Check delivery status before retrying."},502,cors)}
   }
   if(url.pathname==="/admin/application-link"&&request.method==="POST"){
-   if(origin!==ORIGIN)return json({error:"Invalid origin"},403,cors);
+   if(!adminOriginAllowed)return json({error:"Invalid origin"},403,cors);
    const authorization=request.headers.get("Authorization")||"";
    if(!authorization.startsWith("Bearer ")||!await verifyAdminToken(env,authorization.slice(7)))return json({error:"Administrator access required"},403,cors);
    if(Number(request.headers.get("Content-Length")||0)>6000)return json({error:"Request too large"},413,cors);
    try{const result=await linkApplicantDiscord(env,request,ctx);return json(result,result.status||200,cors)}catch(e){console.error("Manual applicant link",e.message);return json({error:"Could not check or link the account. Refresh before retrying."},502,cors)}
   }
   if(url.pathname==="/admin/application-decision"&&request.method==="POST"){
-   if(origin!==ORIGIN)return json({error:"Invalid origin"},403,cors);
+   if(!adminOriginAllowed)return json({error:"Invalid origin"},403,cors);
    const authorization=request.headers.get("Authorization")||"";
    if(!authorization.startsWith("Bearer ")||!await verifyAdminToken(env,authorization.slice(7)))return json({error:"Administrator access required"},403,cors);
    try{const result=await applicationDecision(env,request);return json(result,result.status||200,cors)}catch(e){console.error("Application decision",e.message);return json({error:"Decision could not be completed. Refresh and check the saved status before retrying."},502,cors)}
   }
   if(url.pathname==="/admin/loa-setup"&&request.method==="POST"){
-   if(origin!==ORIGIN)return json({error:"Invalid origin"},403,cors);
+   if(!adminOriginAllowed)return json({error:"Invalid origin"},403,cors);
    const authorization=request.headers.get("Authorization")||"";
    if(!authorization.startsWith("Bearer ")||!await verifyAdminToken(env,authorization.slice(7)))return json({error:"Administrator access required"},403,cors);
    try{const setup=await setupLOA(env);await loaPanel(env);return json(setup,200,cors)}catch(e){return json({error:e.message},502,cors)}
   }
   if(url.pathname==="/admin/restock-panel"&&request.method==="POST") {
-    if(origin!==ORIGIN)return json({error:"Invalid origin"},403,cors);
+    if(!adminOriginAllowed)return json({error:"Invalid origin"},403,cors);
     const authorization=request.headers.get("Authorization")||"";
     if(!authorization.startsWith("Bearer ")||!await verifyAdminToken(env,authorization.slice(7)))return json({error:"Administrator access required"},403,cors);
     try{return json(await postRestockPanel(env),200,cors)}catch(e){console.error("Restock panel",e.message);return json({error:"Could not post restock button"},502,cors)}
   }
   if(url.pathname==="/admin/bot-check"&&request.method==="POST") {
-    if(origin!==ORIGIN)return json({error:"Invalid origin"},403,cors);
+    if(!adminOriginAllowed)return json({error:"Invalid origin"},403,cors);
     const authorization=request.headers.get("Authorization")||"";
     if(!authorization.startsWith("Bearer ")||!await verifyAdminToken(env,authorization.slice(7)))return json({error:"Administrator access required"},403,cors);
     try{return json(await botDiagnostics(env),200,cors)}catch(e){console.error("Bot diagnostics failed",e.message);return json({error:"Could not complete Discord bot checks"},502,cors)}
   }
   if(url.pathname.startsWith("/admin/announcements")&&["GET","POST","PATCH","DELETE"].includes(request.method)) {
-    if(origin!==ORIGIN)return json({error:"Invalid origin"},403,cors);
+    if(!adminOriginAllowed)return json({error:"Invalid origin"},403,cors);
     const authorization=request.headers.get("Authorization")||"";
     if(!authorization.startsWith("Bearer ")||!await verifyAdminToken(env,authorization.slice(7)))return json({error:"Administrator access required"},403,cors);
     try {const result=await handleAnnouncement(env,request);return json(result,result.status||200,cors)}
