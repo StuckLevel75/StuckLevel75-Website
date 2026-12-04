@@ -560,6 +560,31 @@ async function restockInteraction(request,env,ctx) {
  return restockReply(restockMessage("Unknown restock action."));
 }
 function staffRoleName(role){return role.name.normalize("NFKC").toLowerCase().replace(/^[^a-z]+/,"").trim()}
+// Store security is an employee position, not a Discord moderator.
+async function setupSecurityRole(env){
+ const base="/guilds/"+env.DISCORD_GUILD_ID;
+ const [roles,channels]=await Promise.all([loaAPI(env,base+"/roles"),loaAPI(env,base+"/channels")]);
+ const sales=roles.filter(r=>staffRoleName(r)==="sales associate");
+ const existing=roles.filter(r=>["security officer","security"].includes(staffRoleName(r)));
+ if(sales.length!==1||sales[0].managed||existing.length>1)throw Error("Sales Associate or Security Officer role configuration requires review.");
+ const source=sales[0],moderation=[1,2,3,4,5,13,28,29,30,40].reduce((m,b)=>m|(1n<<BigInt(b)),0n);
+ const safe=p=>(BigInt(p||"0")&moderation)===0n;
+ const plan=channels.flatMap(ch=>{const o=(ch.permission_overwrites||[]).find(p=>p.type===0&&p.id===source.id);return o?[{ch,o}]:[]});
+ if(!safe(source.permissions)||plan.some(({o})=>!safe(o.allow)))throw Error("Sales Associate has elevated permissions; review before copying.");
+ let role=existing[0];
+ if(role&&(role.managed||role.permissions!==source.permissions))throw Error("Existing Security role permissions require review.");
+ if(role)for(const ch of channels){
+  const target=(ch.permission_overwrites||[]).find(p=>p.type===0&&p.id===role.id);
+  const o=(ch.permission_overwrites||[]).find(p=>p.type===0&&p.id===source.id);
+  if(target&&(!o||target.allow!==o.allow||target.deny!==o.deny))throw Error("Existing Security role has custom channel permissions; review before changing.");
+ }
+ if(!role)role=await loaAPI(env,base+"/roles","POST",{name:"Security Officer",color:0xED4245,permissions:source.permissions,hoist:source.hoist,mentionable:false});
+ for(const {ch,o} of plan.sort((a,b)=>(b.ch.type===4)-(a.ch.type===4))){
+  if(!(ch.permission_overwrites||[]).some(p=>p.type===0&&p.id===role.id))await loaAPI(env,"/channels/"+ch.id+"/permissions/"+role.id,"PUT",{type:0,allow:o.allow,deny:o.deny});
+ }
+ if(role.name!=="Security Officer"||role.color!==0xED4245)role=await loaAPI(env,base+"/roles/"+role.id,"PATCH",{name:"Security Officer",color:0xED4245});
+ return {ok:true,roleId:role.id,name:role.name};
+}
 async function setupLOA(env){
  const api=async(path,method="GET",body)=>{const r=await fetch("https://discord.com/api/v10"+path,{method,signal:AbortSignal.timeout(10000),headers:{Authorization:"Bot "+env.DISCORD_BOT_TOKEN,"Content-Type":"application/json"},...(body?{body:JSON.stringify(body)}:{})});if(!r.ok)throw Error("Discord HTTP "+r.status);return r.json()};
  const base="/guilds/"+env.DISCORD_GUILD_ID;
@@ -606,7 +631,7 @@ export default {
   const adminRoute=url.pathname.startsWith("/admin/");
   const adminOriginAllowed=origin===ORIGIN||(adminRoute&&origin===remingtonOrigin);
   const cors={"Access-Control-Allow-Origin":adminRoute&&origin===remingtonOrigin?remingtonOrigin:ORIGIN,"Vary":"Origin","Access-Control-Allow-Methods":"GET, POST, PATCH, DELETE, OPTIONS","Access-Control-Allow-Headers":"Content-Type, Authorization"};
-  if((["/submit","/contact","/admin/bot-check","/admin/application-decision","/admin/application-link","/admin/application-receipt","/admin/loa-setup"].includes(url.pathname)||url.pathname.startsWith("/admin/announcements")||url.pathname==="/admin/restock-panel"||url.pathname==="/admin/inventory")&&request.method==="OPTIONS")return new Response(null,{status:204,headers:cors});
+  if((["/submit","/contact","/admin/bot-check","/admin/application-decision","/admin/application-link","/admin/application-receipt","/admin/loa-setup","/admin/security-setup"].includes(url.pathname)||url.pathname.startsWith("/admin/announcements")||url.pathname==="/admin/restock-panel"||url.pathname==="/admin/inventory")&&request.method==="OPTIONS")return new Response(null,{status:204,headers:cors});
   if(url.pathname==="/discord/interactions"&&request.method==="POST")return restockInteraction(request,env,ctx);
   if(url.pathname==="/")return new Response("Digital Den Discord verification service is running.");
   if(!env.DISCORD_CLIENT_ID||!env.DISCORD_CLIENT_SECRET||!env.DISCORD_GUILD_ID||!env.SESSION_SIGNING_SECRET||!env.FIREBASE_SERVICE_ACCOUNT)return json({error:"Service not configured"},503);
@@ -656,6 +681,12 @@ export default {
    const authorization=request.headers.get("Authorization")||"";
    if(!authorization.startsWith("Bearer ")||!await verifyAdminToken(env,authorization.slice(7)))return json({error:"Administrator access required"},403,cors);
    try{const result=await applicationDecision(env,request);return json(result,result.status||200,cors)}catch(e){console.error("Application decision",e.message);return json({error:"Decision could not be completed. Refresh and check the saved status before retrying."},502,cors)}
+  }
+  if(url.pathname==="/admin/security-setup"&&request.method==="POST"){
+   if(!adminOriginAllowed)return json({error:"Invalid origin"},403,cors);
+   const authorization=request.headers.get("Authorization")||"";
+   if(!authorization.startsWith("Bearer ")||!await verifyAdminToken(env,authorization.slice(7)))return json({error:"Administrator access required"},403,cors);
+   try{return json(await setupSecurityRole(env),200,cors)}catch(e){return json({error:e.message},502,cors)}
   }
   if(url.pathname==="/admin/loa-setup"&&request.method==="POST"){
    if(!adminOriginAllowed)return json({error:"Invalid origin"},403,cors);
