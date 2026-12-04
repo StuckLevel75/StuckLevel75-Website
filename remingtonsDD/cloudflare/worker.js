@@ -578,11 +578,11 @@ async function setupSecurityRole(env){
   const o=(ch.permission_overwrites||[]).find(p=>p.type===0&&p.id===source.id);
   if(target&&(!o||target.allow!==o.allow||target.deny!==o.deny))throw Error("Existing Security role has custom channel permissions; review before changing.");
  }
- if(!role)role=await loaAPI(env,base+"/roles","POST",{name:"Security Officer",color:0xED4245,permissions:source.permissions,hoist:source.hoist,mentionable:false});
+ if(!role)role=await loaAPI(env,base+"/roles","POST",{name:"🛡️ Security Officer",color:0xED4245,permissions:source.permissions,hoist:source.hoist,mentionable:false});
  for(const {ch,o} of plan.sort((a,b)=>(b.ch.type===4)-(a.ch.type===4))){
   if(!(ch.permission_overwrites||[]).some(p=>p.type===0&&p.id===role.id))await loaAPI(env,"/channels/"+ch.id+"/permissions/"+role.id,"PUT",{type:0,allow:o.allow,deny:o.deny});
  }
- if(role.name!=="Security Officer"||role.color!==0xED4245)role=await loaAPI(env,base+"/roles/"+role.id,"PATCH",{name:"Security Officer",color:0xED4245});
+ if(role.name!=="🛡️ Security Officer"||role.color!==0xED4245)role=await loaAPI(env,base+"/roles/"+role.id,"PATCH",{name:"🛡️ Security Officer",color:0xED4245});
  return {ok:true,roleId:role.id,name:role.name};
 }
 async function setupLOA(env){
