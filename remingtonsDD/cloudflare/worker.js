@@ -630,7 +630,9 @@ export default {
   const remingtonOrigin="https://remington.stucklevel75.com";
   const adminRoute=url.pathname.startsWith("/admin/");
   const adminOriginAllowed=origin===ORIGIN||(adminRoute&&origin===remingtonOrigin);
-  const cors={"Access-Control-Allow-Origin":adminRoute&&origin===remingtonOrigin?remingtonOrigin:ORIGIN,"Vary":"Origin","Access-Control-Allow-Methods":"GET, POST, PATCH, DELETE, OPTIONS","Access-Control-Allow-Headers":"Content-Type, Authorization"};
+  const publicFormRoute=url.pathname==="/submit"||url.pathname==="/contact";
+  const publicOriginAllowed=origin===ORIGIN||(publicFormRoute&&origin===remingtonOrigin);
+  const cors={"Access-Control-Allow-Origin":(adminRoute||publicFormRoute)&&origin===remingtonOrigin?remingtonOrigin:ORIGIN,"Vary":"Origin","Access-Control-Allow-Methods":"GET, POST, PATCH, DELETE, OPTIONS","Access-Control-Allow-Headers":"Content-Type, Authorization"};
   if((["/submit","/contact","/admin/bot-check","/admin/application-decision","/admin/application-link","/admin/application-receipt","/admin/loa-setup","/admin/security-setup"].includes(url.pathname)||url.pathname.startsWith("/admin/announcements")||url.pathname==="/admin/restock-panel"||url.pathname==="/admin/inventory")&&request.method==="OPTIONS")return new Response(null,{status:204,headers:cors});
   if(url.pathname==="/discord/interactions"&&request.method==="POST")return restockInteraction(request,env,ctx);
   if(url.pathname==="/")return new Response("Digital Den Discord verification service is running.");
@@ -716,15 +718,18 @@ export default {
   if(url.pathname==="/login"&&request.method==="GET") {
     const state=crypto.randomUUID();
     const purpose=url.searchParams.get("purpose")==="contact"?"contact":"apply";
+    const destination=url.searchParams.get("site")==="remington"?"remington":"legacy";
     const params=new URLSearchParams({client_id:env.DISCORD_CLIENT_ID,redirect_uri:CALLBACK,response_type:"code",scope:"identify guilds.members.read",state});
-    return new Response(null,{status:302,headers:{Location:"https://discord.com/oauth2/authorize?"+params,"Cache-Control":"no-store","Set-Cookie":cookie("dd_oauth_state",state+"."+purpose)}});
+    return new Response(null,{status:302,headers:{Location:"https://discord.com/oauth2/authorize?"+params,"Cache-Control":"no-store","Set-Cookie":cookie("dd_oauth_state",state+"."+purpose+"."+destination)}});
   }
   if(url.pathname==="/callback"&&request.method==="GET") {
     const state=url.searchParams.get("state"),saved=cookieValue(request,"dd_oauth_state");
     
-    const purpose=saved?.endsWith(".contact")?"contact":"apply";
+    const stateParts=String(saved||"").split(".");
+    const purpose=stateParts[1]==="contact"?"contact":"apply";
+    const returnOrigin=stateParts[2]==="remington"?remingtonOrigin:ORIGIN;
     const returnPath=purpose==="contact"?"/remingtonsDD/Partnerships/":"/remingtonsDD/Apply/";
-    const fail=reason=>redirect(ORIGIN+returnPath+"#discord-error="+reason,cookie("dd_oauth_state","",0));
+    const fail=reason=>redirect(returnOrigin+returnPath+"#discord-error="+reason,cookie("dd_oauth_state","",0));
     if(!state||!saved||!saved.startsWith(state+".")||!url.searchParams.get("code"))return fail("restart");
     try {
     const tokenResponse=await fetch("https://discord.com/api/v10/oauth2/token",{signal:AbortSignal.timeout(12000),method:"POST",headers:{"Content-Type":"application/x-www-form-urlencoded"},body:new URLSearchParams({client_id:env.DISCORD_CLIENT_ID,client_secret:env.DISCORD_CLIENT_SECRET,grant_type:"authorization_code",code:url.searchParams.get("code"),redirect_uri:CALLBACK})});
@@ -735,16 +740,16 @@ export default {
       fetch("https://discord.com/api/v10/users/@me",{headers:authHeader,signal:AbortSignal.timeout(12000)}),
       fetch(`https://discord.com/api/v10/users/@me/guilds/${env.DISCORD_GUILD_ID}/member`,{headers:authHeader,signal:AbortSignal.timeout(12000)})
     ]);
-    if(memberResp.status===404)return redirect(ORIGIN+returnPath+"#discord-not-member",cookie("dd_oauth_state","",0));
+    if(memberResp.status===404)return redirect(returnOrigin+returnPath+"#discord-not-member",cookie("dd_oauth_state","",0));
     if(!userResp.ok||!memberResp.ok)return fail("service");
     const user=await userResp.json();
     try {await assignDiscordRoles(env,user.id,purpose)}catch(e){console.error(e.message);if(purpose==="contact")return fail("roles");}
     const signed=await signPayload(env.SESSION_SIGNING_SECRET,{aud:"dd-apply",discordId:user.id,username:user.username,exp:Date.now()+10*60*1000});
-    return redirect(ORIGIN+returnPath+"#dd_token="+encodeURIComponent(signed),cookie("dd_oauth_state","",0));
+    return redirect(returnOrigin+returnPath+"#dd_token="+encodeURIComponent(signed),cookie("dd_oauth_state","",0));
     }catch(e){console.error("Discord callback failed",e.message);return fail("service");}
   }
   if(url.pathname==="/contact"&&request.method==="POST") {
-    if(origin!==ORIGIN)return json({error:"Invalid origin"},403,cors);
+    if(!publicOriginAllowed)return json({error:"Invalid origin"},403,cors);
     if(Number(request.headers.get("Content-Length")||0)>12000)return json({error:"Inquiry too large"},413,cors);
     try {
       const body=await request.json();
@@ -756,7 +761,7 @@ export default {
     } catch(e) {console.error("Inquiry failed",e.message);return json({error:"Unable to send inquiry. Please try again."},500,cors);}
   }
   if(url.pathname==="/submit"&&request.method==="POST") {
-    if(origin!==ORIGIN)return json({error:"Invalid origin"},403,cors);
+    if(!publicOriginAllowed)return json({error:"Invalid origin"},403,cors);
     if(Number(request.headers.get("Content-Length")||0)>16000)return json({error:"Application too large"},413,cors);
     try {
       const body=await request.json(),payload=body.token?await readPayload(env.SESSION_SIGNING_SECRET,body.token):null;
