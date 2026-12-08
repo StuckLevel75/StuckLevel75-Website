@@ -314,7 +314,7 @@ async function handleAnnouncement(env,request) {
  const title=typeof data.title==="string"?data.title.trim():"";
  const message=typeof data.message==="string"?data.message.trim():"";
  const channel=data.channel,mention=data.mention||"none",action=data.action||"draft";
- if(!title||title.length>256||!message||message.length>4000||!ANNOUNCEMENT_CHANNELS[channel]||!["none","everyone"].includes(mention)||mention==="everyone"&&channel!=="public"||!["draft","publish"].includes(action))return {error:"Check title, message, channel, and notification",status:400};
+ if(!title||title.length>256||!message||message.length>4000||!ANNOUNCEMENT_CHANNELS[channel]||!["none","everyone"].includes(mention)||mention==="everyone"&&!["public","staff"].includes(channel)||!["draft","publish"].includes(action))return {error:"Check title, message, channel, and notification",status:400};
  if(old?.status==="published"&&channel!==old.channel)return {error:"Published announcements cannot change channels",status:400};
  if(old?.status==="published"&&action==="draft")return {error:"Published announcements cannot become drafts",status:400};
  const now=new Date().toISOString(),record={title,message,channel,mention,status:action==="publish"?"published":"draft",updatedAt:now,createdAt:old?.createdAt||now,discordMessageId:old?.discordMessageId||""};
