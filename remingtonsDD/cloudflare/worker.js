@@ -115,10 +115,14 @@ function applicationControls(test=false){
  const options=[["accept","Accept application"],["deny","Deny application"],["archive","Archive application"],["delete","Delete application"]];
  return [{type:1,components:[{type:3,custom_id:test?"ddapp:test":"ddapp:manage",placeholder:"Manage application",min_values:1,max_values:1,options:options.map(([value,label])=>({label,value}))}]}];
 }
+function applicationStatusStyle(f,test=false){
+ const status=test?"pending":f.status?.stringValue||"pending";
+ return status==="accepted"?{mark:"🟢",color:0x2ecc71,label:"ACCEPTED"}:status==="denied"?{mark:"🔴",color:0xe74c3c,label:"DENIED"}:{mark:"🟡",color:0xf1c40f,label:"PENDING"};
+}
 function applicationStatus(f,test=false){
- if(test)return "TEST ONLY — no real applicant";
- const s=(f.status?.stringValue||"pending").toUpperCase();
- return (f.archived?.booleanValue?"ARCHIVED · ":"")+s+" | Discord: "+(f.discordId?.stringValue?"linked":"not linked")+" | DM: "+(f.notificationStatus?.stringValue||"not sent")+" | Receipt: "+(f.receiptStatus?.stringValue||"not sent")+(f.roleStatus?.stringValue?" | Role: "+f.roleStatus.stringValue:"");
+ const {mark,label}=applicationStatusStyle(f,test);
+ if(test)return mark+" PENDING · TEST ONLY — no real applicant";
+ return mark+" "+(f.archived?.booleanValue?"ARCHIVED · ":"")+label+" | Discord: "+(f.discordId?.stringValue?"linked":"not linked")+" | DM: "+(f.notificationStatus?.stringValue||"not sent")+" | Receipt: "+(f.receiptStatus?.stringValue||"not sent")+(f.roleStatus?.stringValue?" | Role: "+f.roleStatus.stringValue:"");
 }
 function applicationEmbeds(f,test=false){
  const get=k=>f[k]?.stringValue||"";
@@ -133,10 +137,10 @@ function applicationEmbeds(f,test=false){
   let part="",n=0;const flush=()=>{fields.push({name:(q.slice(0,238)+(n?" (continued)":"")).slice(0,256),value:part||"Not answered",inline:false});part="";n++};
   for(const ch of a||"Not answered"){if(part.length+ch.length>1000)flush();part+=ch}if(part)flush();
  }
- const out=[];let embed={title,description:applicationStatus(f,test),color:0x9d55db,footer,fields:[]},size=title.length+embed.description.length+footer.text.length;
+ const out=[];let embed={title,description:applicationStatus(f,test),color:applicationStatusStyle(f,test).color,footer,fields:[]},size=title.length+embed.description.length+footer.text.length;
  for(const field of fields){
   const cost=field.name.length+field.value.length;
-  if(embed.fields.length>=25||size+cost>5300){out.push(embed);embed={title:title+" (continued)",color:0x9d55db,footer,fields:[]};size=embed.title.length+footer.text.length;}
+  if(embed.fields.length>=25||size+cost>5300){out.push(embed);embed={title:title+" (continued)",color:applicationStatusStyle(f,test).color,footer,fields:[]};size=embed.title.length+footer.text.length;}
   embed.fields.push(field);size+=cost;
  }
  if(embed.fields.length)out.push(embed);
@@ -360,6 +364,7 @@ async function applicationDecision(env,request,actor="Bm2XwQBXXEePFaaMfLs5K5ck0H
   try{const dm=await api("/users/@me/channels","POST",{recipient_id:id});await api("/channels/"+dm.id+"/messages","POST",{content:d.message,allowed_mentions:{parse:[]}});delivery="sent"}catch(e){console.error("Application DM",e.message);delivery="failed"}
  }
  const finalized=await patch({notificationStatus:fv(delivery),roleStatus:fv(roleStatus)},saved.updateTime);
+ try{
  if(d.status==="denied"&&delivery==="sent"){
   const historyName=finalized.name.slice(0,finalized.name.lastIndexOf("/")+1)+"archived_"+crypto.randomUUID();
   const writes=[{update:{name:historyName,fields:{...finalized.fields,archived:fv(true),archivedHistory:fv(true),archivedAt:{timestampValue:new Date().toISOString()}}},currentDocument:{exists:false}},{delete:finalized.name,currentDocument:{updateTime:finalized.updateTime}}];
@@ -374,7 +379,16 @@ async function applicationDecision(env,request,actor="Bm2XwQBXXEePFaaMfLs5K5ck0H
   return {ok:true,delivery,roleStatus,deleted:false,archived:true};
  }
  return {ok:true,delivery,roleStatus,deleted:false};
+ }finally{
+  if(!actor.startsWith("discord:")&&f.applicationDiscordMarker?.stringValue){
+   try{
+    const channel=await applicationReviewChannel(env);
+    if(channel===f.applicationDiscordChannelId?.stringValue)await applicationMessageRefresh(env,channel,f.applicationDiscordMessageId?.stringValue);
+   }catch(e){console.error("Application status display",e.message)}
+  }
+ }
 }
+
 
 async function verifyAdminToken(env,token) {
   if(typeof token!=="string"||token.length>5000)return false;
@@ -665,7 +679,7 @@ async function applicationMessageRefresh(env,channel,message){
  for(const m of messages){
   const e=m.embeds[0],first=m.id===message;
   // Keep the existing partition of long answers; update only the mutable fields.
-  const embed={title:e.title,description:first?applicationStatus(a.f):e.description,color:e.color,footer:{text:e.footer.text},fields:e.fields.map(f=>({name:f.name,value:f.name==="Discord account verification"?verification:f.value,inline:false}))};
+  const embed={title:e.title,description:first?applicationStatus(a.f):e.description,color:applicationStatusStyle(a.f).color,footer:{text:e.footer.text},fields:e.fields.map(f=>({name:f.name,value:f.name==="Discord account verification"?verification:f.value,inline:false}))};
   await loaAPI(env,"/channels/"+channel+"/messages/"+m.id,"PATCH",{embeds:[embed],...(first?{components:applicationControls()}:{components:[]}),allowed_mentions:{parse:[]}});
  }
  return a;
