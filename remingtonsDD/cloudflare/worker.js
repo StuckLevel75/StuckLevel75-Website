@@ -68,6 +68,79 @@ async function sendApplicationReceipt(env,path,discordId,headers) {
  return status;
 }
 
+
+async function applicationReviewChannel(env,create=false){
+ const guild=env.DISCORD_GUILD_ID,base="/guilds/"+guild;
+ const [roles,channels,bot]=await Promise.all([loaAPI(env,base+"/roles"),loaAPI(env,base+"/channels"),loaAPI(env,"/users/@me")]);
+ const owner=roles.filter(r=>staffRoleName(r)==="store owner"),manager=roles.filter(r=>staffRoleName(r)==="store manager");
+ if(owner.length!==1||manager.length!==1||!bot?.id)throw Error("Application review requires the Store Owner and Store Manager roles.");
+ const allowed=new Set([owner[0].id,manager[0].id,bot.id]),view=1024n;
+ const matches=channels.filter(c=>c.name==="application-review");
+ if(matches.length>1)throw Error("Multiple application-review channels exist. Review them in Discord.");
+ let channel=matches[0];
+ if(!channel&&create){
+  channel=await loaAPI(env,base+"/channels","POST",{name:"application-review",type:0,topic:"Private management review of Digital Den job applications.",permission_overwrites:[{id:guild,type:0,allow:"0",deny:"1024"},{id:owner[0].id,type:0,allow:"66560",deny:"0"},{id:manager[0].id,type:0,allow:"66560",deny:"0"},{id:bot.id,type:1,allow:"117760",deny:"0"}]});
+ }
+ if(!channel)throw Error("Set up the private application-review channel in the admin dashboard first.");
+ const overwrites=channel.permission_overwrites||[];
+ const visible=o=>(BigInt(o.allow||"0")&view)!==0n;
+ if(channel.type!==0||!overwrites.some(o=>o.id===guild&&o.type===0&&(BigInt(o.deny||"0")&view)!==0n&&!visible(o))||overwrites.some(o=>visible(o)&&(!allowed.has(o.id)||o.id===guild))||[...allowed].some(id=>!overwrites.some(o=>o.id===id&&visible(o)&&(BigInt(o.deny||"0")&view)===0n)))throw Error("application-review is not restricted to management and the bot. Review its permissions before sending applications.");
+ return channel.id;
+}
+function applicationReviewText(f){
+ const get=k=>f[k]?.stringValue||"";
+ const rows=[["In-character name",get("name")],["Discord username",get("contact")],["Verified Discord account",get("discordId")?(get("discordUsername")+" ("+get("discordId")+")"):"Not verified"],["Previous business experience",get("experience")],["Why Digital Den?",get("reason")],["Availability",get("availability")],...(f.extraAnswers?.arrayValue?.values||[]).map(v=>[v.mapValue?.fields?.question?.stringValue||"Additional question",v.mapValue?.fields?.answer?.stringValue||""])];
+ return "REMINGTON'S DIGITAL DEN | JOB APPLICATION\n\n"+rows.map(([q,a],i)=>q+"\n"+(a||"Not answered")).join("\n\n");
+}
+async function postApplicationReview(env,path,headers){
+ const read=await fetch(path,{headers,signal:AbortSignal.timeout(10000)});
+ if(!read.ok)throw Error("Application not found.");
+ const record=await read.json(),f=record.fields||{};
+ if(f.businessId?.stringValue!=="digital-den")throw Error("Application not found.");
+ const old=f.applicationDiscordStatus?.stringValue;
+ if(old==="sent")return {ok:true,alreadySent:true};
+ if(old==="sending")throw Error("Delivery is already in progress. Refresh before retrying.");
+ const patch=async(fields,version)=>{const q=new URLSearchParams();for(const k of Object.keys(fields))q.append("updateMask.fieldPaths",k);if(version)q.set("currentDocument.updateTime",version);const r=await fetch(path+"?"+q,{method:"PATCH",headers:{...headers,"Content-Type":"application/json"},signal:AbortSignal.timeout(10000),body:JSON.stringify({fields})});if(!r.ok)throw Error("Application changed or could not be saved.");return r.json()};
+ await patch({applicationDiscordStatus:fv("sending")},record.updateTime);
+ let sent=false;
+ try{
+  const channel=await applicationReviewChannel(env);
+  const full=applicationReviewText(f);
+  const nonce=Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",new TextEncoder().encode(record.name))).slice(0,12),b=>b.toString(16).padStart(2,"0")).join("");
+  const form=new FormData();
+  form.append("payload_json",JSON.stringify({nonce,enforce_nonce:true,allowed_mentions:{parse:[]},embeds:[{title:"New Digital Den application",description:full.length<=3800?full:"Applicant: "+(f.name?.stringValue||"Unnamed")+"\nDiscord: "+(f.contact?.stringValue||"Not provided")+"\n\nThe full application and all answers are attached.",color:0x9d55db,footer:{text:"Private management review"}}],attachments:[{id:0,filename:"application.txt",description:"Full application and all answers"}]}));
+  form.append("files[0]",new Blob([full],{type:"text/plain;charset=utf-8"}),"application.txt");
+  const response=await fetch("https://discord.com/api/v10/channels/"+channel+"/messages",{method:"POST",headers:{Authorization:"Bot "+env.DISCORD_BOT_TOKEN},body:form,signal:AbortSignal.timeout(15000)});
+  if(!response.ok)throw Error("Discord application delivery failed (HTTP "+response.status+").");
+  sent=true;
+  const message=await response.json();
+  await patch({applicationDiscordStatus:fv("sent"),applicationDiscordMessageId:fv(message.id),applicationDiscordChannelId:fv(channel)});
+  return {ok:true};
+ }catch(e){
+  if(!sent)await patch({applicationDiscordStatus:fv("failed")}).catch(()=>{});
+  throw e;
+ }
+}
+async function applicationArchiveAction(env,request){
+ const d=await request.json();
+ if(d.action==="setup")return {ok:true,channel:await applicationReviewChannel(env,true)};
+ if(typeof d.id!=="string"||!/^[A-Za-z0-9_-]{1,200}$/.test(d.id)||!["archive","restore","send"].includes(d.action))return {error:"Invalid application action.",status:400};
+ const path="https://firestore.googleapis.com/v1/projects/stucklevel75/databases/(default)/documents/applications/"+encodeURIComponent(d.id);
+ const headers={Authorization:"Bearer "+await firebaseToken(env),"Content-Type":"application/json"};
+ if(d.action==="send")return postApplicationReview(env,path,headers);
+ const read=await fetch(path,{headers,signal:AbortSignal.timeout(10000)});
+ if(!read.ok)return {error:"Application not found.",status:404};
+ const r=await read.json(),f=r.fields||{};
+ if(f.businessId?.stringValue!=="digital-den")return {error:"Application not found.",status:404};
+ if(f.archivedHistory?.booleanValue===true&&d.action==="restore")return {error:"Rejected application history is retained for review; a new application is required to reapply.",status:409};
+ if([f.applicationDiscordStatus?.stringValue,f.notificationStatus?.stringValue,f.receiptStatus?.stringValue].includes("sending"))return {error:"An application notification is being sent. Refresh and try again.",status:409};
+ const archive=d.action==="archive";
+ const q=new URLSearchParams({"currentDocument.updateTime":r.updateTime});for(const k of ["archived","archivedAt"])q.append("updateMask.fieldPaths",k);
+ const response=await fetch(path+"?"+q,{method:"PATCH",headers,signal:AbortSignal.timeout(10000),body:JSON.stringify({fields:{archived:fv(archive),archivedAt:archive?{timestampValue:new Date().toISOString()}:{nullValue:null}}})});
+ if(!response.ok)return {error:"Application changed. Refresh and retry.",status:409};
+ return {ok:true};
+}
+
 async function submit(env,payload,data,ctx) {
   const sa=JSON.parse(env.FIREBASE_SERVICE_ACCOUNT),project=sa.project_id;
   if(project!=="stucklevel75")throw Error("Firebase project mismatch");
@@ -80,7 +153,7 @@ async function submit(env,payload,data,ctx) {
   if(record.fields?.hiringOpen?.booleanValue!==true||record.fields?.status?.stringValue==="past")return {error:"Applications are closed",status:403};
   if(!payload&&record.fields?.discordVerificationRequired?.booleanValue!==false)return {error:"Discord verification expired. Please verify again.",status:403};
   const name=payload?"digital-den_discord_"+payload.discordId:"digital-den_unverified_"+crypto.randomUUID();
-  const values={businessId:"digital-den",applicantUid:payload?"discord:"+payload.discordId:"unverified:"+name,discordId:payload?.discordId||"",discordUsername:payload?.username||"",discordVerified:!!payload,name:data.name,contact:data.contact,experience:data.experience,reason:data.reason,availability:data.availability,extraAnswers:data.extraAnswers,status:"pending",receiptStatus:payload?"sending":"awaiting_link"};
+  const values={businessId:"digital-den",applicantUid:payload?"discord:"+payload.discordId:"unverified:"+name,discordId:payload?.discordId||"",discordUsername:payload?.username||"",discordVerified:!!payload,name:data.name,contact:data.contact,experience:data.experience,reason:data.reason,availability:data.availability,extraAnswers:data.extraAnswers,status:"pending",receiptStatus:payload?"sending":"awaiting_link",applicationDiscordStatus:"pending"};
   const fields=Object.fromEntries(Object.entries(values).map(([k,v])=>[k,fv(v)]));
   fields.createdAt={timestampValue:new Date().toISOString()};
   // Firestore createDocument fails with ALREADY_EXISTS, preventing duplicate submissions.
@@ -88,6 +161,7 @@ async function submit(env,payload,data,ctx) {
   if(response.status===409)return {error:"You have already applied.",status:409};
   if(!response.ok)throw Error("Could not save application");
   if(payload)ctx.waitUntil(sendApplicationReceipt(env,root+"/applications/"+encodeURIComponent(name),payload.discordId,headers));
+  ctx.waitUntil(postApplicationReview(env,root+"/applications/"+encodeURIComponent(name),headers).catch(e=>console.error("Application review delivery",e.message)));
   return {ok:true};
 }
 function validate(d) {
@@ -154,7 +228,7 @@ async function linkApplicantDiscord(env,request,ctx) {
  const query=await fetch(root+":runQuery",{method:"POST",headers,signal:AbortSignal.timeout(12000),body:JSON.stringify({structuredQuery:{from:[{collectionId:"applications"}],where:{fieldFilter:{field:{fieldPath:"discordId"},op:"EQUAL",value:fv(user.id)}}}})});
  if(!query.ok)throw Error("Duplicate link check failed");
  const matches=await query.json();
- if(matches.some(row=>row.document?.fields?.businessId?.stringValue==="digital-den"&&row.document.name!==record.name))return {error:"This Discord account is already linked to another Digital Den application.",status:409};
+ if(matches.some(row=>row.document?.fields?.businessId?.stringValue==="digital-den"&&row.document.name!==record.name&&row.document.fields?.archivedHistory?.booleanValue!==true))return {error:"This Discord account is already linked to another Digital Den application.",status:409};
  if(d.action==="preview"){
   const proof=await signPayload(env.SESSION_SIGNING_SECRET,{aud:"dd-manual-link",applicationId:d.id,discordId:user.id,username:user.username,version:record.updateTime,exp:Date.now()+120000});
   return {ok:true,profile,proof};
@@ -187,6 +261,8 @@ async function applicationDecision(env,request) {
  const read=await fetch(root,{headers});if(!read.ok)return {error:"Application not found",status:404};
  const record=await read.json(),f=record.fields||{};
  if(f.businessId?.stringValue!=="digital-den")return {error:"Application not found",status:404};
+ if(f.archived?.booleanValue===true)return {error:"Restore the application before making a decision.",status:409};
+ if(f.applicationDiscordStatus?.stringValue==="sending"||f.receiptStatus?.stringValue==="sending")return {error:"Application delivery is in progress. Refresh and retry.",status:409};
  const old=f.status?.stringValue||"pending";
  if(d.retry===true&&old!==d.status)return {error:"Save the decision first",status:409};
  if(d.retry!==true&&old===d.status)return {error:"Decision already saved. Use resend if needed.",status:409};
@@ -211,16 +287,17 @@ async function applicationDecision(env,request) {
  }
  const finalized=await patch({notificationStatus:fv(delivery),roleStatus:fv(roleStatus)},saved.updateTime);
  if(d.status==="denied"&&delivery==="sent"){
-  const writes=[{delete:finalized.name,currentDocument:{updateTime:finalized.updateTime}}];
+  const historyName=finalized.name.slice(0,finalized.name.lastIndexOf("/")+1)+"archived_"+crypto.randomUUID();
+  const writes=[{update:{name:historyName,fields:{...finalized.fields,archived:fv(true),archivedHistory:fv(true),archivedAt:{timestampValue:new Date().toISOString()}}},currentDocument:{exists:false}},{delete:finalized.name,currentDocument:{updateTime:finalized.updateTime}}];
   if(f.discordVerificationMethod?.stringValue==="manual"){
    const reservationName="projects/stucklevel75/databases/(default)/documents/digitalDenDiscordLinks/"+id;
    const reservation=await fetch("https://firestore.googleapis.com/v1/"+reservationName,{headers,signal:AbortSignal.timeout(10000)});
    if(reservation.ok){const link=await reservation.json();if(link.fields?.applicationId?.stringValue===d.id)writes.push({delete:reservationName,currentDocument:{updateTime:link.updateTime}})}
-   else if(reservation.status!==404)return {ok:true,delivery,roleStatus,deleted:false,warning:"Rejection sent; automatic deletion could not check the Discord link."};
+   else if(reservation.status!==404)return {ok:true,delivery,roleStatus,deleted:false,warning:"Rejection sent; automatic archive could not check the Discord link."};
   }
   const removed=await fetch("https://firestore.googleapis.com/v1/projects/stucklevel75/databases/(default)/documents:commit",{method:"POST",headers,signal:AbortSignal.timeout(10000),body:JSON.stringify({writes})});
-  if(!removed.ok)return {ok:true,delivery,roleStatus,deleted:false,warning:"Rejection sent; automatic deletion failed. Delete the application manually."};
-  return {ok:true,delivery,roleStatus,deleted:true};
+  if(!removed.ok)return {ok:true,delivery,roleStatus,deleted:false,warning:"Rejection sent; automatic archive failed. The original application is retained."};
+  return {ok:true,delivery,roleStatus,deleted:false,archived:true};
  }
  return {ok:true,delivery,roleStatus,deleted:false};
 }
@@ -633,7 +710,7 @@ export default {
   const publicFormRoute=url.pathname==="/submit"||url.pathname==="/contact";
   const publicOriginAllowed=origin===ORIGIN||(publicFormRoute&&origin===remingtonOrigin);
   const cors={"Access-Control-Allow-Origin":(adminRoute||publicFormRoute)&&origin===remingtonOrigin?remingtonOrigin:ORIGIN,"Vary":"Origin","Access-Control-Allow-Methods":"GET, POST, PATCH, DELETE, OPTIONS","Access-Control-Allow-Headers":"Content-Type, Authorization"};
-  if((["/submit","/contact","/admin/bot-check","/admin/application-decision","/admin/application-link","/admin/application-receipt","/admin/loa-setup","/admin/security-setup"].includes(url.pathname)||url.pathname.startsWith("/admin/announcements")||url.pathname==="/admin/restock-panel"||url.pathname==="/admin/inventory")&&request.method==="OPTIONS")return new Response(null,{status:204,headers:cors});
+  if((["/submit","/contact","/admin/bot-check","/admin/application-archive","/admin/application-decision","/admin/application-link","/admin/application-receipt","/admin/loa-setup","/admin/security-setup"].includes(url.pathname)||url.pathname.startsWith("/admin/announcements")||url.pathname==="/admin/restock-panel"||url.pathname==="/admin/inventory")&&request.method==="OPTIONS")return new Response(null,{status:204,headers:cors});
   if(url.pathname==="/discord/interactions"&&request.method==="POST")return restockInteraction(request,env,ctx);
   if(url.pathname==="/")return new Response("Digital Den Discord verification service is running.");
   if(!env.DISCORD_CLIENT_ID||!env.DISCORD_CLIENT_SECRET||!env.DISCORD_GUILD_ID||!env.SESSION_SIGNING_SECRET||!env.FIREBASE_SERVICE_ACCOUNT)return json({error:"Service not configured"},503);
@@ -677,6 +754,12 @@ export default {
    if(!authorization.startsWith("Bearer ")||!await verifyAdminToken(env,authorization.slice(7)))return json({error:"Administrator access required"},403,cors);
    if(Number(request.headers.get("Content-Length")||0)>6000)return json({error:"Request too large"},413,cors);
    try{const result=await linkApplicantDiscord(env,request,ctx);return json(result,result.status||200,cors)}catch(e){console.error("Manual applicant link",e.message);return json({error:"Could not check or link the account. Refresh before retrying."},502,cors)}
+  }
+  if(url.pathname==="/admin/application-archive"&&request.method==="POST"){
+   if(!adminOriginAllowed)return json({error:"Invalid origin"},403,cors);
+   const authorization=request.headers.get("Authorization")||"";
+   if(!authorization.startsWith("Bearer ")||!await verifyAdminToken(env,authorization.slice(7)))return json({error:"Administrator access required"},403,cors);
+   try{const result=await applicationArchiveAction(env,request);return json(result,result.status||200,cors)}catch(e){return json({error:e.message},409,cors)}
   }
   if(url.pathname==="/admin/application-decision"&&request.method==="POST"){
    if(!adminOriginAllowed)return json({error:"Invalid origin"},403,cors);
