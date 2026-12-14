@@ -89,7 +89,7 @@ async function applicationReviewChannel(env,create=false){
 }
 function applicationReviewText(f){
  const get=k=>f[k]?.stringValue||"";
- const rows=[["In-character name",get("name")],["Discord username",get("contact")],["Verified Discord account",get("discordId")?(get("discordUsername")+" ("+get("discordId")+")"):"Not verified"],["Previous business experience",get("experience")],["Why Digital Den?",get("reason")],["Availability",get("availability")],...(f.extraAnswers?.arrayValue?.values||[]).map(v=>[v.mapValue?.fields?.question?.stringValue||"Additional question",v.mapValue?.fields?.answer?.stringValue||""])];
+ const extras=(f.extraAnswers?.arrayValue?.values||[]).map(v=>[v.mapValue?.fields?.question?.stringValue||"Additional question",v.mapValue?.fields?.answer?.stringValue||""]);const phone=extras.find(x=>x[0]===APPLICATION_QUESTIONS[0]);const rows=[["In-character name",get("name")],["Discord username",get("contact")],["Verified Discord account",get("discordId")?(get("discordUsername")+" ("+get("discordId")+")"):"Not verified"],["Availability",get("availability")],...(phone?[phone]:[]),["Previous business experience",get("experience")],["Why Digital Den?",get("reason")],...extras.filter(x=>x!==phone)];
  return "REMINGTON'S DIGITAL DEN | JOB APPLICATION\n\n"+rows.map(([q,a],i)=>q+"\n"+(a||"Not answered")).join("\n\n");
 }
 async function postApplicationReview(env,path,headers){
@@ -98,6 +98,7 @@ async function postApplicationReview(env,path,headers){
  const record=await read.json(),f=record.fields||{};
  if(f.businessId?.stringValue!=="digital-den")throw Error("Application not found.");
  const old=f.applicationDiscordStatus?.stringValue;
+ if(f.notificationStatus?.stringValue==="sending"||f.receiptStatus?.stringValue==="sending")throw Error("Application notification is in progress. Refresh and retry.");
  if(old==="sent")return {ok:true,alreadySent:true};
  if(old==="sending")throw Error("Delivery is already in progress. Refresh before retrying.");
  const patch=async(fields,version)=>{const q=new URLSearchParams();for(const k of Object.keys(fields))q.append("updateMask.fieldPaths",k);if(version)q.set("currentDocument.updateTime",version);const r=await fetch(path+"?"+q,{method:"PATCH",headers:{...headers,"Content-Type":"application/json"},signal:AbortSignal.timeout(10000),body:JSON.stringify({fields})});if(!r.ok)throw Error("Application changed or could not be saved.");return r.json()};
@@ -160,15 +161,17 @@ async function submit(env,payload,data,ctx) {
   const response=await fetch(root+"/applications?documentId="+encodeURIComponent(name),{method:"POST",headers:{...headers,"Content-Type":"application/json"},body:JSON.stringify({fields})});
   if(response.status===409)return {error:"You have already applied.",status:409};
   if(!response.ok)throw Error("Could not save application");
-  if(payload)ctx.waitUntil(sendApplicationReceipt(env,root+"/applications/"+encodeURIComponent(name),payload.discordId,headers));
-  ctx.waitUntil(postApplicationReview(env,root+"/applications/"+encodeURIComponent(name),headers).catch(e=>console.error("Application review delivery",e.message)));
+  ctx.waitUntil((async()=>{const path=root+"/applications/"+encodeURIComponent(name);if(payload)await sendApplicationReceipt(env,path,payload.discordId,headers);await postApplicationReview(env,path,headers).catch(e=>console.error("Application review delivery",e.message));})());
   return {ok:true};
 }
+const APPLICATION_QUESTIONS=["What is your in-city phone number?","A customer is upset about a purchase. How would you handle the situation while staying in character?","A customer is unsure what to buy. How would you help them choose a product without pressuring them?","A customer offers you extra money to make an unauthorized sale or discount. What would you do?","Do you agree to remain at the store at all times while clocked in? Failure to follow this policy will result in immediate termination.","Is there anything else you would like management to know?"];
 function validate(d) {
-  if(!d||typeof d!=="object")return false;
-  const limits={name:[2,80],contact:[3,120],experience:[0,1200],reason:[10,1200],availability:[0,500]};
-  for(const [key,[min,max]] of Object.entries(limits))if(typeof d[key]!=="string"||d[key].trim().length<min||d[key].length>max)return false;
-  return Array.isArray(d.extraAnswers)&&d.extraAnswers.length<=8&&d.extraAnswers.every(a=>a&&typeof a.question==="string"&&a.question.length<=200&&typeof a.answer==="string"&&a.answer.length<=1200);
+ if(!d||typeof d!=="object")return false;
+ const limits={name:[2,80],contact:[3,120],experience:[1,1200],reason:[150,1200],availability:[1,500]};
+ for(const [key,[min,max]] of Object.entries(limits))if(typeof d[key]!=="string"||d[key].trim().length<min||d[key].length>max)return false;
+ const a=d.extraAnswers;
+ if(!Array.isArray(a)||a.length!==APPLICATION_QUESTIONS.length)return false;
+ return a.every((v,i)=>v&&v.question===APPLICATION_QUESTIONS[i]&&typeof v.answer==="string"&&v.answer.length<=1200&&(i===0?v.answer.trim().length>=1&&v.answer.length<=80:i>=1&&i<=3?v.answer.trim().length>=150:i===4?["Yes, I agree.","No, I do not agree."].includes(v.answer):true));
 }
 // Assign the purpose role and, when configured, the default Member role.
 // Discord requires the bot to have Manage Roles and sit above each target role.
@@ -262,7 +265,7 @@ async function applicationDecision(env,request) {
  const record=await read.json(),f=record.fields||{};
  if(f.businessId?.stringValue!=="digital-den")return {error:"Application not found",status:404};
  if(f.archived?.booleanValue===true)return {error:"Restore the application before making a decision.",status:409};
- if(f.applicationDiscordStatus?.stringValue==="sending"||f.receiptStatus?.stringValue==="sending")return {error:"Application delivery is in progress. Refresh and retry.",status:409};
+ if([f.applicationDiscordStatus?.stringValue,f.receiptStatus?.stringValue,f.notificationStatus?.stringValue].includes("sending"))return {error:"Application delivery is in progress. Refresh and retry.",status:409};
  const old=f.status?.stringValue||"pending";
  if(d.retry===true&&old!==d.status)return {error:"Save the decision first",status:409};
  if(d.retry!==true&&old===d.status)return {error:"Decision already saved. Use resend if needed.",status:409};
@@ -848,7 +851,7 @@ export default {
     if(Number(request.headers.get("Content-Length")||0)>16000)return json({error:"Application too large"},413,cors);
     try {
       const body=await request.json(),payload=body.token?await readPayload(env.SESSION_SIGNING_SECRET,body.token):null;
-      if(!validate(body.application))return json({error:"Please complete all required fields."},400,cors);
+      if(!validate(body.application))return json({error:"Complete all required fields. Questions 6–9 need at least 150 characters each. Refresh the Careers page if your form is outdated."},400,cors);
       // Re-check membership at submission time, using the bot token if available.
       // OAuth proof is short-lived and tied to Discord's successful guild membership check.
       const result=await submit(env,payload,body.application,ctx);
