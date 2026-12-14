@@ -76,7 +76,7 @@ async function applicationReviewChannel(env,repair=false){
  if(owner.length!==1||manager.length!==1||!bot?.id)throw Error("Application alerts require the Store Owner and Store Manager roles.");
  const matches=channels.filter(c=>c.type===0&&/^application[-\s]+alerts?$/.test(staffRoleName(c)));
  if(matches.length!==1)throw Error("Expected one existing application-alert channel. Check its name in Discord.");
- const channel=matches[0],view=1024n,botAccess=117760n,managerAccess=66560n;
+ const channel=matches[0],view=1024n,botAccess=248832n,managerAccess=66560n;
  const botRoles=roles.filter(r=>r.managed&&r.tags?.bot_id===bot.id).map(r=>r.id);
  const allowed=new Set([owner[0].id,manager[0].id,bot.id,...botRoles]);
  const visible=o=>(BigInt(o.allow||"0")&view)!==0n;
@@ -111,21 +111,53 @@ async function applicationReviewChannel(env,repair=false){
  }else if(!privateChannel(before))throw Error("Application-alert needs private management permissions. Click Update Discord on the Discord tab, then retry Test Application.");
  return channel.id;
 }
-function applicationReviewText(f){
+function applicationControls(test=false){
+ const options=[["accept","Accept application"],["deny","Deny application"],["archive","Archive application"],["restore","Restore application"],["pending","Return to pending"],["receipt","Send pending message"],["resend","Resend decision notification"],["link","Link Discord account"],["delete","Delete application"],["refresh","Refresh status"]];
+ return [{type:1,components:[{type:3,custom_id:test?"ddapp:test":"ddapp:manage",placeholder:"Manage application",min_values:1,max_values:1,options:options.map(([value,label])=>({label,value}))}]}];
+}
+function applicationStatus(f,test=false){
+ if(test)return "TEST ONLY — no real applicant";
+ const s=(f.status?.stringValue||"pending").toUpperCase();
+ return (f.archived?.booleanValue?"ARCHIVED · ":"")+s+" | DM: "+(f.notificationStatus?.stringValue||"not sent")+" | Receipt: "+(f.receiptStatus?.stringValue||"not sent");
+}
+function applicationEmbeds(f,test=false){
  const get=k=>f[k]?.stringValue||"";
- const extras=(f.extraAnswers?.arrayValue?.values||[]).map(v=>[v.mapValue?.fields?.question?.stringValue||"Additional question",v.mapValue?.fields?.answer?.stringValue||""]);const phone=extras.find(x=>x[0]===APPLICATION_QUESTIONS[0]);const rows=[["In-character name",get("name")],["Discord username",get("contact")],["Verified Discord account",get("discordId")?(get("discordUsername")+" ("+get("discordId")+")"):"Not verified"],["Availability",get("availability")],...(phone?[phone]:[]),["Previous business experience",get("experience")],["Why Digital Den?",get("reason")],...extras.filter(x=>x!==phone)];
- return "REMINGTON'S DIGITAL DEN | JOB APPLICATION\n\n"+rows.map(([q,a],i)=>q+"\n"+(a||"Not answered")).join("\n\n");
+ const extras=(f.extraAnswers?.arrayValue?.values||[]).map(v=>[v.mapValue?.fields?.question?.stringValue||"Additional question",v.mapValue?.fields?.answer?.stringValue||""]);
+ const phone=extras.find(x=>x[0]===APPLICATION_QUESTIONS[0]);
+ const rows=[["1. What is your full in-character name?",get("name")],["2. What is your Discord username?",get("contact")],["3. What days and times are you usually in the city?",get("availability")],...(phone?[["4. "+phone[0],phone[1]]]:[]),[phone?"5. Have you worked for any other businesses in the city? If so, where?":"Previous business experience",get("experience")],[phone?"6. Why do you want to work at Remington's Digital Den?":"Why Digital Den?",get("reason")],...extras.filter(x=>x!==phone).map(([q,a],i)=>[phone?(i+7)+". "+q:q,a]),["Discord account verification",get("discordId")?(get("discordUsername")+" ("+get("discordId")+")"):"Not verified"]];
+ const title=test?"TEST — Remington's Digital Den Application":"📋 Remington's Digital Den | Job Application";
+ const footer={text:"Remington's Digital Den • Private management review"};
+ const fields=[];
+ // Split on Unicode code points, keep every character of every stored answer.
+ for(const [q,a] of rows){
+  let part="",n=0;const flush=()=>{fields.push({name:(q.slice(0,238)+(n?" (continued)":"")).slice(0,256),value:part||"Not answered",inline:false});part="";n++};
+  for(const ch of a||"Not answered"){if(part.length+ch.length>1000)flush();part+=ch}if(part)flush();
+ }
+ const out=[];let embed={title,description:applicationStatus(f,test),color:0x9d55db,footer,fields:[]},size=title.length+embed.description.length+footer.text.length;
+ for(const field of fields){
+  const cost=field.name.length+field.value.length;
+  if(embed.fields.length>=25||size+cost>5300){out.push(embed);embed={title:title+" (continued)",color:0x9d55db,footer,fields:[]};size=embed.title.length+footer.text.length;}
+  embed.fields.push(field);size+=cost;
+ }
+ if(embed.fields.length)out.push(embed);
+ return out;
 }
 async function sendApplicationCopy(env,channel,f,key,test=false){
-  const full=applicationReviewText(f);
-  const nonce=Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",new TextEncoder().encode(key))).slice(0,12),b=>b.toString(16).padStart(2,"0")).join("");
-  const form=new FormData();
-  form.append("payload_json",JSON.stringify({nonce,enforce_nonce:true,allowed_mentions:{parse:[]},embeds:[{title:test?"TEST — Digital Den application":"New Digital Den application",description:full.length<=3800?full:"Applicant: "+(f.name?.stringValue||"Unnamed")+"\nDiscord: "+(f.contact?.stringValue||"Not provided")+"\n\nThe full application and all answers are attached.",color:0x9d55db,footer:{text:test?"TEST ONLY — no applicant created":"Private management review"}}],attachments:[{id:0,filename:test?"test-application.txt":"application.txt",description:"Full application and all answers"}]}));
-  form.append("files[0]",new Blob([full],{type:"text/plain;charset=utf-8"}),test?"test-application.txt":"application.txt");
-  const response=await fetch("https://discord.com/api/v10/channels/"+channel+"/messages",{method:"POST",headers:{Authorization:"Bot "+env.DISCORD_BOT_TOKEN},body:form,signal:AbortSignal.timeout(15000)});
-  if(!response.ok)throw Error("Discord application delivery failed (HTTP "+response.status+").");
-  const message=await response.json();
- return message;
+ const embeds=applicationEmbeds(f,test),messages=[];
+ try{
+  for(let i=0;i<embeds.length;i++){
+   const nonce=Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",new TextEncoder().encode(key+":"+i))).slice(0,12),b=>b.toString(16).padStart(2,"0")).join("");
+   const body={nonce,enforce_nonce:true,content:i===0?(test?"@everyone — TEST application (no real applicant).":"@everyone — New job application received."):"",allowed_mentions:{parse:i===0?["everyone"]:[]},embeds:[embeds[i]],...(i===0?{components:applicationControls(test)}:{})};
+   const message=await loaAPI(env,"/channels/"+channel+"/messages","POST",body);
+   if(!message?.id)throw Error("Discord did not return a message ID.");
+   messages.push(message);
+  }
+ }catch(e){
+  // Roll back only messages created by this send, not any earlier applications.
+  for(const m of messages)await loaAPI(env,"/channels/"+channel+"/messages/"+m.id,"DELETE").catch(()=>{});
+  throw Error("Discord application delivery failed: "+e.message);
+ }
+ return messages[0];
 }
 async function testApplicationReview(env){
  const data={name:"Test Applicant",contact:"test-applicant (sample)",experience:"Sample: prior retail experience in the city.",availability:"Sample: evenings and weekends.",reason:"I enjoy helping customers find the products they need and would like to contribute to a reliable team. I would follow store policies, communicate with management, and provide friendly in-character service.",extraAnswers:APPLICATION_QUESTIONS.map((question,i)=>({question,answer:["555-0100 (fictional)","I would calmly listen to the customer's concern, acknowledge the issue, check the store policy and available options, and ask management for assistance if the problem cannot be resolved within my authority.","I would ask what the customer needs, explain the differences between suitable products, provide accurate prices, and allow the customer to make their own decision without pressure or misleading claims.","I would decline the offer and explain that I must follow the approved store prices and sales procedures. I would document the incident and notify management if the customer continues to request an unauthorized deal.","Yes, I agree.","This is a test application generated by management. No action is required."][i]}))};
@@ -244,7 +276,7 @@ async function submitInquiry(env,payload,data) {
   return {ok:true};
 }
 // Read-only diagnostics. Only the Firebase administrator can request these checks.
-async function linkApplicantDiscord(env,request,ctx) {
+async function linkApplicantDiscord(env,request,ctx,actor="Bm2XwQBXXEePFaaMfLs5K5ck0HB2") {
  const d=await request.json();
  if(!d||typeof d.id!=="string"||!/^[A-Za-z0-9_-]{1,200}$/.test(d.id)||typeof d.discordId!=="string"||!/^\d{17,20}$/.test(d.discordId)||!["preview","confirm"].includes(d.action))return {error:"Enter a valid Discord user ID.",status:400};
  const root="https://firestore.googleapis.com/v1/projects/stucklevel75/databases/(default)/documents";
@@ -281,7 +313,7 @@ async function linkApplicantDiscord(env,request,ctx) {
  let proof;try{proof=JSON.parse(new TextDecoder().decode(unb64url(body)))}catch{return {error:"Invalid confirmation.",status:400}}
  if(proof.aud!=="dd-manual-link"||proof.applicationId!==d.id||proof.discordId!==user.id||proof.username!==user.username||proof.version!==record.updateTime||proof.exp<=Date.now())return {error:"The application or Discord account changed, or confirmation expired. Preview again.",status:409};
  const sendReceipt=(f.status?.stringValue||"pending")==="pending"&&f.receiptStatus?.stringValue!=="sent";
- const fields={...(sendReceipt?{receiptStatus:fv("sending")}:{receiptStatus:fv(f.receiptStatus?.stringValue||"not_sent")}),discordId:fv(user.id),discordUsername:fv(user.username),discordVerified:fv(true),discordVerificationMethod:fv("manual"),discordLinkedBy:fv("Bm2XwQBXXEePFaaMfLs5K5ck0HB2"),discordLinkedAt:{timestampValue:new Date().toISOString()}};
+ const fields={...(sendReceipt?{receiptStatus:fv("sending")}:{receiptStatus:fv(f.receiptStatus?.stringValue||"not_sent")}),discordId:fv(user.id),discordUsername:fv(user.username),discordVerified:fv(true),discordVerificationMethod:fv("manual"),discordLinkedBy:fv(actor),discordLinkedAt:{timestampValue:new Date().toISOString()}};
  // A create-only reservation prevents two manual links racing for the same account.
  const reservation=root+"/digitalDenDiscordLinks/"+user.id;
  const commit=await fetch(root+":commit",{method:"POST",headers,signal:AbortSignal.timeout(12000),body:JSON.stringify({writes:[
@@ -293,7 +325,7 @@ async function linkApplicantDiscord(env,request,ctx) {
  return {ok:true,profile};
 }
 
-async function applicationDecision(env,request) {
+async function applicationDecision(env,request,actor="Bm2XwQBXXEePFaaMfLs5K5ck0HB2") {
  const d=await request.json();
  if(typeof d.id!=="string"||! /^[A-Za-z0-9_-]{1,200}$/.test(d.id)||!["accepted","denied"].includes(d.status)||typeof d.message!=="string"||!d.message.trim()||d.message.length>1900)return {error:"Invalid decision or message",status:400};
  const root="https://firestore.googleapis.com/v1/projects/stucklevel75/databases/(default)/documents/applications/"+encodeURIComponent(d.id);
@@ -307,7 +339,7 @@ async function applicationDecision(env,request) {
  if(d.retry===true&&old!==d.status)return {error:"Save the decision first",status:409};
  if(d.retry!==true&&old===d.status)return {error:"Decision already saved. Use resend if needed.",status:409};
  const patch=async(fields,version)=>{const q=new URLSearchParams();for(const k of Object.keys(fields))q.append("updateMask.fieldPaths",k);if(version)q.set("currentDocument.updateTime",version);const r=await fetch(root+"?"+q,{method:"PATCH",headers,body:JSON.stringify({fields})});if(!r.ok)throw Error("Application changed or could not be saved");return r.json()};
- const saved=await patch({status:fv(d.status),reviewedAt:{timestampValue:new Date().toISOString()},reviewedBy:fv("Bm2XwQBXXEePFaaMfLs5K5ck0HB2"),notificationStatus:fv("sending"),notificationMessage:fv(d.message)},record.updateTime);
+ const saved=await patch({status:fv(d.status),reviewedAt:{timestampValue:new Date().toISOString()},reviewedBy:fv(actor),notificationStatus:fv("sending"),notificationMessage:fv(d.message)},record.updateTime);
  const id=f.discordId?.stringValue||"";
  let delivery="not_verified",roleStatus="not_applicable";
  const api=async(path,method="GET",body)=>{const r=await fetch("https://discord.com/api/v10"+path,{method,signal:AbortSignal.timeout(10000),headers:{Authorization:"Bot "+env.DISCORD_BOT_TOKEN,"Content-Type":"application/json"},...(body?{body:JSON.stringify(body)}:{})});if(!r.ok)throw Error("Discord HTTP "+r.status);return r.status===204?null:r.json()};
@@ -589,12 +621,115 @@ async function inventoryInteractionReply(i,content){
  const response=await fetch("https://discord.com/api/v10/webhooks/"+i.application_id+"/"+i.token+"/messages/@original",{method:"PATCH",headers:{"Content-Type":"application/json"},body:JSON.stringify({content,allowed_mentions:{parse:[]}})});
  if(!response.ok)console.error("Inventory interaction reply",response.status);
 }
+
+const DD_APP_ROOT="https://firestore.googleapis.com/v1/projects/stucklevel75/databases/(default)/documents";
+const appReq=d=>({json:async()=>d});
+async function applicationByMessage(env,channel,message){
+ if(!/^\d{17,22}$/.test(message))throw Error("Invalid application message.");
+ const headers={Authorization:"Bearer "+await firebaseToken(env),"Content-Type":"application/json"};
+ const r=await fetch(DD_APP_ROOT+":runQuery",{method:"POST",headers,signal:AbortSignal.timeout(10000),body:JSON.stringify({structuredQuery:{from:[{collectionId:"applications"}],where:{fieldFilter:{field:{fieldPath:"applicationDiscordMessageId"},op:"EQUAL",value:fv(message)}},limit:3}})});
+ if(!r.ok)throw Error("Application lookup failed.");
+ const records=(await r.json()).map(x=>x.document).filter(x=>x?.fields?.businessId?.stringValue==="digital-den"&&x.fields?.applicationDiscordChannelId?.stringValue===channel);
+ if(records.length!==1)throw Error("Application not found or not yet linked to this message. Use the website for older posts.");
+ return {record:records[0],f:records[0].fields,id:records[0].name.split("/").pop(),path:"https://firestore.googleapis.com/v1/"+records[0].name,headers};
+}
+async function applicationPatch(a,fields){
+ const q=new URLSearchParams({"currentDocument.updateTime":a.record.updateTime});
+ for(const k of Object.keys(fields))q.append("updateMask.fieldPaths",k);
+ const r=await fetch(a.path+"?"+q,{method:"PATCH",headers:a.headers,signal:AbortSignal.timeout(10000),body:JSON.stringify({fields})});
+ if(!r.ok)throw Error("Application changed. Refresh and retry.");
+ return r.json();
+}
+function appModal(message,action,title,fields){
+ return restockReply({type:9,data:{custom_id:"ddapp:"+action+":"+message,title,components:fields.map(([custom_id,label,style,max_length,placeholder])=>({type:1,components:[{type:4,custom_id,label,style,max_length,required:true,...(placeholder?{placeholder}:{})}]}))}});
+}
+async function applicationMessageRefresh(env,channel,message){
+ const a=await applicationByMessage(env,channel,message);
+ const embed=applicationEmbeds(a.f)[0];
+ await loaAPI(env,"/channels/"+channel+"/messages/"+message,"PATCH",{embeds:[embed],components:applicationControls(),allowed_mentions:{parse:[]}});
+ return a;
+}
+async function applicationFollow(env,i,ctx){
+ const channel=i.channel_id||i.channel?.id,id=i.data?.custom_id||"",guild=i.guild_id;
+ if(guild!==env.DISCORD_GUILD_ID||!i.member?.user?.id||!channel)return restockReply(restockMessage("Management access required."));
+ if(i.type===3&&id==="ddapp:test")return restockReply(restockMessage("This is a test application. No real record, roles or messages will be changed."));
+ const selection=i.type===3&&id==="ddapp:manage",modal=i.type===5&&/^ddapp:(accept|deny|resend|link|delete|pending|receipt):\d{17,22}$/.test(id);
+ if(!selection&&!modal)return restockReply(restockMessage("Unknown application action."));
+ const action=selection?i.data.values?.[0]:id.split(":")[1],message=selection?i.message?.id:id.split(":")[2];
+ if(!/^\d{17,22}$/.test(message||"")||!["accept","deny","resend","link","delete","pending","receipt","archive","restore","refresh"].includes(action))return restockReply(restockMessage("Invalid application action."));
+ if(selection){
+  if(["accept","deny","resend"].includes(action))return appModal(message,action,action==="accept"?"Accept application":action==="deny"?"Deny application":"Resend decision",[["message","Message to send the applicant",2,1900,action==="accept"?"Congratulations! Welcome to the team.":action==="deny"?"Thank you for applying.": "Enter the decision notification."]]);
+  if(action==="link")return appModal(message,action,"Link Discord account",[["discord","Discord user ID",1,20,"17–20 digit Discord user ID"],["username","Exact Discord username (confirm)",1,80,"Enter the verified account username"]]);
+  if(["delete","pending","receipt"].includes(action))return appModal(message,action,action==="delete"?"Permanently delete application":action==="pending"?"Return application to pending":"Send pending receipt",[["confirm",action==="delete"?"Type DELETE to permanently delete":action==="pending"?"Type PENDING to confirm":"Type SEND to confirm",1,10]]);
+ }
+ ctx.waitUntil((async()=>{
+  let response;
+  try{
+   const destination=await applicationReviewChannel(env);
+   if(destination!==channel)throw Error("This action is only available in the private application-alert channel.");
+   const roles=await loaAPI(env,"/guilds/"+guild+"/roles");
+   const management=roles.filter(r=>["store owner","store manager"].includes(staffRoleName(r))).map(r=>r.id);
+   if(!(i.member.roles||[]).some(x=>management.includes(x)))throw Error("Only the Store Owner or Store Manager can manage applications.");
+   const a=await applicationByMessage(env,channel,message),f=a.f,actor="discord:"+i.member.user.id;
+   const status=f.status?.stringValue||"pending",archived=f.archived?.booleanValue===true;
+   const values=Object.fromEntries((i.data.components||[]).flatMap(row=>row.components||[]).map(x=>[x.custom_id,String(x.value||"").trim()]));
+   const checked=r=>{if(!r?.ok)throw Error(r?.error||"Application action failed.");return r};
+   if(action!=="refresh"&&[f.applicationDiscordStatus?.stringValue,f.receiptStatus?.stringValue,f.notificationStatus?.stringValue].includes("sending"))throw Error("Another notification is being sent. Refresh and retry.");
+   if(archived&&!["restore","refresh","delete"].includes(action))throw Error("Restore the archived application before changing it.");
+   if(["accept","deny","resend"].includes(action)){
+    const decision=action==="accept"?"accepted":action==="deny"?"denied":status;
+    if(!["accepted","denied"].includes(decision))throw Error("Save a decision before resending a notification.");
+    const result=checked(await applicationDecision(env,appReq({id:a.id,status:decision,message:values.message,retry:action==="resend"}),actor));
+    response=(result.archived?"Application denied and archived.":"Decision saved.")+" Discord DM: "+result.delivery+"; role: "+result.roleStatus+(result.warning?" — "+result.warning:"");
+   }else if(action==="archive"||action==="restore"){
+    checked(await applicationArchiveAction(env,appReq({action,id:a.id})));
+    response=action==="archive"?"Application archived.":"Application restored.";
+   }else if(action==="pending"){
+    if(values.confirm!=="PENDING")throw Error("Confirmation did not match PENDING.");
+    if(status==="pending")throw Error("Application is already pending.");
+    await applicationPatch(a,{status:fv("pending"),reviewedAt:{timestampValue:new Date().toISOString()},reviewedBy:fv(actor)});
+    response="Returned to pending. Previous DMs and roles were not undone.";
+   }else if(action==="receipt"){
+    if(values.confirm!=="SEND")throw Error("Confirmation did not match SEND.");
+    if(status!=="pending"||!/^\d{15,22}$/.test(f.discordId?.stringValue||""))throw Error("A pending application with a linked Discord account is required.");
+    await applicationPatch(a,{receiptStatus:fv("sending")});
+    const delivery=await sendApplicationReceipt(env,a.path,f.discordId.stringValue,a.headers);
+    response=delivery==="sent"?"Pending message sent.":"Discord could not deliver the pending message.";
+   }else if(action==="link"){
+    if(!/^\d{17,20}$/.test(values.discord||"")||!values.username)throw Error("Enter a Discord ID and exact username.");
+    const preview=checked(await linkApplicantDiscord(env,appReq({action:"preview",id:a.id,discordId:values.discord}),ctx,actor));
+    if(preview.profile.username.toLowerCase()!==values.username.toLowerCase())throw Error("Username does not match this Discord ID. No account was linked.");
+    checked(await linkApplicantDiscord(env,appReq({action:"confirm",id:a.id,discordId:values.discord,proof:preview.proof}),ctx,actor));
+    response="Discord account linked: "+preview.profile.username+".";
+   }else if(action==="delete"){
+    if(values.confirm!=="DELETE")throw Error("Confirmation did not match DELETE.");
+    const writes=[{delete:a.record.name,currentDocument:{updateTime:a.record.updateTime}}];
+    if(f.discordVerificationMethod?.stringValue==="manual"&&/^\d{17,20}$/.test(f.discordId?.stringValue||"")){
+     const name="projects/stucklevel75/databases/(default)/documents/digitalDenDiscordLinks/"+f.discordId.stringValue;
+     const r=await fetch("https://firestore.googleapis.com/v1/"+name,{headers:a.headers,signal:AbortSignal.timeout(10000)});
+     if(r.ok){const link=await r.json();if(link.fields?.applicationId?.stringValue===a.id)writes.push({delete:name,currentDocument:{updateTime:link.updateTime}})}else if(r.status!==404)throw Error("Could not check the Discord account reservation.");
+    }
+    const r=await fetch(DD_APP_ROOT+":commit",{method:"POST",headers:a.headers,signal:AbortSignal.timeout(10000),body:JSON.stringify({writes})});
+    if(!r.ok)throw Error("Application changed; deletion was not completed.");
+    try{await loaAPI(env,"/channels/"+channel+"/messages/"+message,"PATCH",{content:"Application permanently deleted from the website.",embeds:[],components:[],allowed_mentions:{parse:[]}})}catch{response="Application deleted. The Discord message could not be cleared."}
+    response=response||"Application permanently deleted.";
+   }else response="Application status refreshed.";
+   if(action!=="delete"){
+    try{const current=await applicationMessageRefresh(env,channel,message);if(action==="refresh")response=applicationStatus(current.f)+(current.f.roleStatus?.stringValue?" | Role: "+current.f.roleStatus.stringValue:"");}catch{response+=" The saved record was updated, but the Discord display could not be refreshed."}
+   }
+  }catch(e){response="Could not complete action: "+String(e.message||"Unknown error").slice(0,500)}
+  await inventoryInteractionReply(i,response);
+ })());
+ return restockReply({type:5,data:{flags:64}});
+}
+
 async function restockInteraction(request,env,ctx) {
- if(Number(request.headers.get("Content-Length")||0)>16000)return restockReply({error:"Payload too large"},413);
+ if(Number(request.headers.get("Content-Length")||0)>65536)return restockReply({error:"Payload too large"},413);
  const raw=await request.text();
  if(!await verifyDiscordInteraction(request,env,raw))return new Response("Invalid request signature",{status:401});
  let i;try{i=JSON.parse(raw)}catch{return new Response("Invalid JSON",{status:400})}
  if(i.type===1)return restockReply({type:1});
+ if(i.data?.custom_id?.startsWith("ddapp:"))return applicationFollow(env,i,ctx);
  if(i.data?.custom_id?.startsWith("loa:"))return loaFollow(env,i,ctx);
  if(i.guild_id!==env.DISCORD_GUILD_ID||i.channel_id!==RESTOCK_CHANNEL)return restockReply(restockMessage("This feature is only available in the Restock channel."));
  const id=i.data?.custom_id||"";
