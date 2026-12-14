@@ -75,16 +75,30 @@ async function applicationReviewChannel(env,create=false){
  const owner=roles.filter(r=>staffRoleName(r)==="store owner"),manager=roles.filter(r=>staffRoleName(r)==="store manager");
  if(owner.length!==1||manager.length!==1||!bot?.id)throw Error("Application review requires the Store Owner and Store Manager roles.");
  const allowed=new Set([owner[0].id,manager[0].id,bot.id]),view=1024n;
- const matches=channels.filter(c=>c.name==="application-review");
+ const name="📋・application-review";
+ const matches=channels.filter(c=>["application-review",name].includes(c.name));
  if(matches.length>1)throw Error("Multiple application-review channels exist. Review them in Discord.");
  let channel=matches[0];
+ let parent;
+ if(create){
+  const categories=channels.filter(c=>c.type===4);
+  const management=categories.filter(c=>/^(management|management team|store management|management only|management area|management channels|management office|admin|administration)$/.test(staffRoleName(c)));
+  const staffParent=categories.find(c=>c.id===channels.find(c=>c.id===ANNOUNCEMENT_CHANNELS.staff)?.parent_id);
+  if(management.length>1)throw Error("Multiple management categories found. Move the application channel manually into the correct category.");
+  parent=management[0]||staffParent;
+  if(!parent)throw Error("Could not identify the management or staff category. Move the application channel manually.");
+ }
  if(!channel&&create){
-  channel=await loaAPI(env,base+"/channels","POST",{name:"application-review",type:0,topic:"Private management review of Digital Den job applications.",permission_overwrites:[{id:guild,type:0,allow:"0",deny:"1024"},{id:owner[0].id,type:0,allow:"66560",deny:"0"},{id:manager[0].id,type:0,allow:"66560",deny:"0"},{id:bot.id,type:1,allow:"117760",deny:"0"}]});
+  channel=await loaAPI(env,base+"/channels","POST",{name,type:0,parent_id:parent.id,topic:"Private management review of Digital Den job applications.",permission_overwrites:[{id:guild,type:0,allow:"0",deny:"1024"},{id:owner[0].id,type:0,allow:"66560",deny:"0"},{id:manager[0].id,type:0,allow:"66560",deny:"0"},{id:bot.id,type:1,allow:"117760",deny:"0"}]});
  }
  if(!channel)throw Error("Set up the private application-review channel in the admin dashboard first.");
  const overwrites=channel.permission_overwrites||[];
  const visible=o=>(BigInt(o.allow||"0")&view)!==0n;
  if(channel.type!==0||!overwrites.some(o=>o.id===guild&&o.type===0&&(BigInt(o.deny||"0")&view)!==0n&&!visible(o))||overwrites.some(o=>visible(o)&&(!allowed.has(o.id)||o.id===guild))||[...allowed].some(id=>!overwrites.some(o=>o.id===id&&visible(o)&&(BigInt(o.deny||"0")&view)===0n)))throw Error("application-review is not restricted to management and the bot. Review its permissions before sending applications.");
+ if(create&&(channel.name!==name||channel.parent_id!==parent.id)){
+  channel=await loaAPI(env,"/channels/"+channel.id,"PATCH",{name,parent_id:parent.id,permission_overwrites:overwrites});
+  if(channel.name!==name||channel.parent_id!==parent.id||!channel.permission_overwrites?.some(o=>o.id===guild&&o.type===0&&(BigInt(o.deny||"0")&view)!==0n)||channel.permission_overwrites.some(o=>visible(o)&&(!allowed.has(o.id)||o.id===guild)))throw Error("Channel placement or permissions could not be verified.");
+ }
  return channel.id;
 }
 function applicationReviewText(f){
