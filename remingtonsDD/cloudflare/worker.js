@@ -643,7 +643,7 @@ async function applicationPatch(a,fields){
  return r.json();
 }
 function appModal(message,action,title,fields){
- return restockReply({type:9,data:{custom_id:"ddapp:"+action+":"+message,title,components:fields.map(([custom_id,label,style,max_length,placeholder])=>({type:1,components:[{type:4,custom_id,label,style,max_length,required:true,...(placeholder?{placeholder}:{})}]}))}});
+ return restockReply({type:9,data:{custom_id:"ddapp:"+action+":"+message,title,components:fields.map(([custom_id,label,style,max_length,placeholder,value])=>({type:1,components:[{type:4,custom_id,label,style,max_length,required:true,...(placeholder?{placeholder}:{}),...(value?{value}:{})}]}))}});
 }
 async function applicationOwnedMessages(env,a,channel,message){
  const ids=(a.f.applicationDiscordPartIds?.arrayValue?.values||[]).map(v=>v.stringValue);
@@ -679,7 +679,7 @@ async function applicationFollow(env,i,ctx){
  const action=selection?i.data.values?.[0]:id.split(":")[1],message=selection?i.message?.id:id.split(":")[2];
  if(!/^\d{17,22}$/.test(message||"")||!["accept","deny","archive","delete"].includes(action))return restockReply(restockMessage("Invalid application action."));
  if(selection){
-  if(["accept","deny","resend"].includes(action))return appModal(message,action,action==="accept"?"Accept application":action==="deny"?"Deny application":"Resend decision",[["message","Message to send the applicant",2,1900,action==="accept"?"Congratulations! Welcome to the team.":action==="deny"?"Thank you for applying.": "Enter the decision notification."]]);
+  if(["accept","deny","resend"].includes(action))return appModal(message,action,action==="accept"?"Accept application":action==="deny"?"Deny application":"Resend decision",[["message","Message to send the applicant",2,1900,action==="accept"?"Congratulations! Welcome to the team.":action==="deny"?"Thank you for applying.": "Enter the decision notification.",action==="accept"?"Congratulations! Your application to Remington's Digital Den has been accepted.\n\nWelcome to the team! Please reach out to management to arrange your training and go over your responsibilities before starting your first shift.\n\nWe look forward to working with you!\n\n— Remington's Digital Den Management":undefined]]);
   if(action==="link")return appModal(message,action,"Link Discord account",[["discord","Discord user ID",1,20,"17–20 digit Discord user ID"],["username","Exact Discord username (confirm)",1,80,"Enter the verified account username"]]);
   if(["delete","pending","receipt"].includes(action))return appModal(message,action,action==="delete"?"Permanently delete application":action==="pending"?"Return application to pending":"Send pending receipt",[["confirm",action==="delete"?"Type DELETE to permanently delete":action==="pending"?"Type PENDING to confirm":"Type SEND to confirm",1,10]]);
  }
