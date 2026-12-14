@@ -69,18 +69,46 @@ async function sendApplicationReceipt(env,path,discordId,headers) {
 }
 
 
-async function applicationReviewChannel(env){
+async function applicationReviewChannel(env,repair=false){
  const guild=env.DISCORD_GUILD_ID,base="/guilds/"+guild;
  const [roles,channels,bot]=await Promise.all([loaAPI(env,base+"/roles"),loaAPI(env,base+"/channels"),loaAPI(env,"/users/@me")]);
  const owner=roles.filter(r=>staffRoleName(r)==="store owner"),manager=roles.filter(r=>staffRoleName(r)==="store manager");
  if(owner.length!==1||manager.length!==1||!bot?.id)throw Error("Application alerts require the Store Owner and Store Manager roles.");
  const matches=channels.filter(c=>c.type===0&&/^application[-\s]+alerts?$/.test(staffRoleName(c)));
  if(matches.length!==1)throw Error("Expected one existing application-alert channel. Check its name in Discord.");
- const channel=matches[0],overwrites=channel.permission_overwrites||[],view=1024n;
+ const channel=matches[0],view=1024n,botAccess=117760n,managerAccess=66560n;
  const botRoles=roles.filter(r=>r.managed&&r.tags?.bot_id===bot.id).map(r=>r.id);
  const allowed=new Set([owner[0].id,manager[0].id,bot.id,...botRoles]);
  const visible=o=>(BigInt(o.allow||"0")&view)!==0n;
- if(!overwrites.some(o=>o.id===guild&&o.type===0&&(BigInt(o.deny||"0")&view)!==0n&&!visible(o))||overwrites.some(o=>visible(o)&&(!allowed.has(o.id)||o.id===guild))||[owner[0].id,manager[0].id].some(id=>!overwrites.some(o=>o.id===id&&o.type===0&&visible(o)&&(BigInt(o.deny||"0")&view)===0n)))throw Error("The existing application-alert channel must be private to management. Review its channel permissions; no application was sent.");
+ const privateChannel=overwrites=>overwrites.some(o=>o.id===guild&&o.type===0&&(BigInt(o.deny||"0")&view)!==0n&&!visible(o))&&!overwrites.some(o=>visible(o)&&(!allowed.has(o.id)||o.id===guild))&&[owner[0].id,manager[0].id].every(id=>overwrites.some(o=>o.id===id&&o.type===0&&visible(o)&&(BigInt(o.deny||"0")&view)===0n));
+ const before=channel.permission_overwrites||[];
+ if(repair){
+  // Preserve all unrelated permission bits and the existing channel/category/messages.
+  const map=new Map(before.map(o=>[o.id,{id:o.id,type:o.type,allow:String(o.allow||"0"),deny:String(o.deny||"0")}]));
+  function setBits(id,type,grant,deny){
+   const o=map.get(id)||{id,type,allow:"0",deny:"0"};
+   if(o.type!==type)throw Error("Unexpected Discord permission overwrite type.");
+   o.allow=((BigInt(o.allow)|grant)&~deny).toString();
+   o.deny=((BigInt(o.deny)|deny)&~grant).toString();
+   map.set(id,o);
+  }
+  for(const o of map.values())if(!allowed.has(o.id)){
+   // Clear only explicit View Channel allows. @everyone deny protects ordinary members.
+   o.allow=(BigInt(o.allow)&~view).toString();
+  }
+  setBits(guild,0,0n,view);
+  setBits(owner[0].id,0,managerAccess,0n);
+  setBits(manager[0].id,0,managerAccess,0n);
+  setBits(bot.id,1,botAccess,0n);
+  const next=[...map.values()];
+  if(!privateChannel(next))throw Error("Could not safely prepare private application-alert permissions.");
+  const normalized=a=>JSON.stringify(a.map(o=>({id:o.id,type:o.type,allow:String(o.allow||"0"),deny:String(o.deny||"0")})).sort((a,b)=>a.id.localeCompare(b.id)));
+  if(normalized(before)!==normalized(next)){
+   try{await loaAPI(env,"/channels/"+channel.id,"PATCH",{permission_overwrites:next})}catch(e){throw Error("Discord could not update application-alert permissions: "+e.message+". Check that the bot can Manage Channels and Manage Roles.")}
+  }
+  const verified=await loaAPI(env,"/channels/"+channel.id);
+  if(verified.id!==channel.id||!privateChannel(verified.permission_overwrites||[])||!verified.permission_overwrites?.some(o=>o.id===bot.id&&o.type===1&&(BigInt(o.allow||"0")&botAccess)===botAccess&&(BigInt(o.deny||"0")&botAccess)===0n))throw Error("Application-alert permissions could not be verified. No application was sent.");
+ }else if(!privateChannel(before))throw Error("Application-alert needs private management permissions. Click Update Discord on the Discord tab, then retry Test Application.");
  return channel.id;
 }
 function applicationReviewText(f){
