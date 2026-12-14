@@ -112,7 +112,7 @@ async function applicationReviewChannel(env,repair=false){
  return channel.id;
 }
 function applicationControls(test=false){
- const options=[["accept","Accept application"],["deny","Deny application"],["archive","Archive application"],["restore","Restore application"],["pending","Return to pending"],["receipt","Send pending message"],["resend","Resend decision notification"],["link","Link Discord account"],["delete","Delete application"],["refresh","Refresh status"]];
+ const options=[["accept","Accept application"],["deny","Deny application"],["archive","Archive application"],["delete","Delete application"]];
  return [{type:1,components:[{type:3,custom_id:test?"ddapp:test":"ddapp:manage",placeholder:"Manage application",min_values:1,max_values:1,options:options.map(([value,label])=>({label,value}))}]}];
 }
 function applicationStatus(f,test=false){
@@ -677,7 +677,7 @@ async function applicationFollow(env,i,ctx){
  const selection=i.type===3&&id==="ddapp:manage",modal=i.type===5&&/^ddapp:(accept|deny|resend|link|delete|pending|receipt):\d{17,22}$/.test(id);
  if(!selection&&!modal)return restockReply(restockMessage("Unknown application action."));
  const action=selection?i.data.values?.[0]:id.split(":")[1],message=selection?i.message?.id:id.split(":")[2];
- if(!/^\d{17,22}$/.test(message||"")||!["accept","deny","resend","link","delete","pending","receipt","archive","restore","refresh"].includes(action))return restockReply(restockMessage("Invalid application action."));
+ if(!/^\d{17,22}$/.test(message||"")||!["accept","deny","archive","delete"].includes(action))return restockReply(restockMessage("Invalid application action."));
  if(selection){
   if(["accept","deny","resend"].includes(action))return appModal(message,action,action==="accept"?"Accept application":action==="deny"?"Deny application":"Resend decision",[["message","Message to send the applicant",2,1900,action==="accept"?"Congratulations! Welcome to the team.":action==="deny"?"Thank you for applying.": "Enter the decision notification."]]);
   if(action==="link")return appModal(message,action,"Link Discord account",[["discord","Discord user ID",1,20,"17–20 digit Discord user ID"],["username","Exact Discord username (confirm)",1,80,"Enter the verified account username"]]);
