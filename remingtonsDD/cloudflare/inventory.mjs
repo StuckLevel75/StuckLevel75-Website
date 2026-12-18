@@ -16,21 +16,30 @@ export function inventoryMessages(items){
  const groups=[
   ["Out of stock","🔴 Out of stock"],
   ["Low stock","🟠 Low stock"],
-  ["In stock","🟢 In stock"],
-  ["Not reported","⚪ Not reported"]
+  ["Not reported","⚪ Awaiting count"],
+  ["In stock","🟢 In stock"]
  ];
  const sort=(a,b)=>a.name.localeCompare(b.name,"en",{sensitivity:"base"});
+ const count=n=>n.toLocaleString("en-US");
  const staffItems=[...items].sort(sort);
+ const units=items.reduce((sum,p)=>sum+(p.quantity??0),0);
+ const summary="**"+count(units)+"** "+(items.some(p=>p.quantity===null)?"reported ":"")+(units===1?"unit":"units")+"  •  **"+items.length+"** "+(items.length===1?"product":"products");
+ const width=Math.max(2,...items.map(p=>count(p.quantity??0).length));
  const sections=groups.map(([state,label])=>{
   const rows=staffItems.filter(p=>stockState(p)===state);
   if(!rows.length)return "";
-  return "**"+label+" · "+rows.length+"**\n"+rows.map(p=>"**"+safeName(p.name)+"**\nQty: "+(p.quantity===null?"Not reported":p.quantity.toLocaleString("en-US"))+"  •  "+money(p.priceCents)).join("\n");
+  if(state==="Low stock")rows.sort((a,b)=>a.quantity-b.quantity||sort(a,b));
+  return "**"+label+"  ·  "+rows.length+"**\n"+rows.map(p=>{
+   const qty=p.quantity===null?"—":count(p.quantity);
+   const name=p.name.replace(/^iFruit Phone - /,"iFruit · ");
+   return "`"+qty.padStart(width)+(p.quantity===null?" ":"×")+"`  **"+safeName(name)+"**  ·  "+money(p.priceCents);
+  }).join("\n");
  }).filter(Boolean);
  const lastReport=items.map(p=>p.reportedAt).filter(d=>typeof d==="string"&&Number.isFinite(Date.parse(d))).sort().at(-1);
- const reportLine=lastReport?"\nLast stock report: <t:"+Math.floor(Date.parse(lastReport)/1000)+":R>":"";
+ const reportLine=lastReport?"\nLast count <t:"+Math.floor(Date.parse(lastReport)/1000)+":R>":"";
  const publicItems=items.filter(p=>p.visible).sort(sort);
  return {
-  staff:{embeds:[{title:"📦 Digital Den | Staff Stock List",description:"*"+items.length+" product"+(items.length===1?"":"s")+" · Last reported stock*"+reportLine+"\n\n"+(sections.join("\n\n")||"No products configured."),color:0x9d55db,footer:{text:"Digital Den stock list · Last reported quantities"}}],allowed_mentions:{parse:[]}},
+  staff:{embeds:[{title:"📦 Digital Den • Staff inventory",description:summary+reportLine+"\n\n"+(sections.join("\n\n")||"No products configured."),color:0x9d55db,footer:{text:"Digital Den stock list · Last reported quantities"}}],allowed_mentions:{parse:[]}},
   public:{embeds:[{title:"🏷️ Remington's Digital Den | Price List",description:"*Current public pricing*\n\n"+(publicItems.map(p=>"**"+safeName(p.name)+"** — "+money(p.priceCents)).join("\n")||"No products listed."),color:0x9d55db,footer:{text:"Digital Den public price list"}}],allowed_mentions:{parse:[]}}
  };
 }
