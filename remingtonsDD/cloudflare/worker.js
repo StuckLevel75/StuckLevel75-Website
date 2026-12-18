@@ -574,7 +574,7 @@ function discordBody(item,roleId="",expired=false,notify=true){
  const sale=item.type==="sale",title=sale?(expired?"🔴 EXPIRED · ":"🟢 SALE · ")+item.title:item.title;
  const mention=notify&&!expired?item.mention:"none";
  const content=mention==="everyone"?"@everyone":mention==="staff"&&roleId?"<@&"+roleId+">":"";
- const embed={title:title.slice(0,256),description:item.message,color:sale?(expired?0xe74c3c:0x2ecc71):0x9d55db,footer:{text:"Remington's Digital Den"}};
+ const embed={title:title.slice(0,256),...(item.message?{description:item.message}:{}),color:sale?(expired?0xe74c3c:0x2ecc71):0x9d55db,footer:{text:"Remington's Digital Den"}};
  if(sale){
   embed.fields=[{name:expired?"Sale ended":"Sale ends",value:saleExpiryLabel(item.expiresAt)},...(expired?[{name:"Status",value:"Expired — stop using this ad."}]:[{name:"Copy & paste ad",value:"```\n"+item.adText+"\n```"}])];
  }
@@ -647,8 +647,12 @@ async function handleAnnouncement(env,request){
  const channel=sale?"staff":data.channel,mention=sale?"staff":data.mention||"none",action=data.action||"draft";
  const adText=sale&&typeof data.adText==="string"?data.adText:"";
  const expiresAt=sale&&typeof data.expiresAt==="string"&&Number.isFinite(Date.parse(data.expiresAt))?new Date(data.expiresAt).toISOString():"";
- if(!title||title.length>(sale?238:256)||!message||message.length>4000||!["public","staff"].includes(channel)||!["none","everyone","staff"].includes(mention)||mention==="staff"&&channel!=="staff"||!["draft","publish"].includes(action))return {error:"Check title, message, channel, and notification.",status:400};
- if(sale&&(!adText.trim()||adText.length>990||adText.includes("```")||!expiresAt||Date.parse(expiresAt)<=Date.now()))return {error:"Enter a future sale expiration and copy-ready ad (1–990 characters, no triple backticks).",status:400};
+ if(title.length>(sale?238:256)||message.length>4000||adText.length>990||!["public","staff"].includes(channel)||!["none","everyone","staff"].includes(mention)||mention==="staff"&&channel!=="staff"||!["draft","publish"].includes(action))return {error:"Check the title, message length, ad length, channel, and notification.",status:400};
+ if(action==="publish"){
+  if(!title)return {error:"Enter a title before publishing.",status:400};
+  if(!sale&&!message)return {error:"Enter a message before publishing.",status:400};
+  if(sale&&(!adText.trim()||adText.includes("```")||!expiresAt||Date.parse(expiresAt)<=Date.now()))return {error:"Enter a future sale expiration and copy-ready ad (1–990 characters, no triple backticks).",status:400};
+ }else if(!title&&!message&&!adText.trim()&&!expiresAt)return {error:"Enter some content before saving a draft.",status:400};
  if(old?.status==="expired")return {error:"Expired sales cannot be republished. Create a new sale.",status:409};
  if(old?.status==="published"&&(channel!==old.channel||type!==(old.type||"announcement")))return {error:"Published announcements cannot change channel or type.",status:400};
  if(old?.status==="published"&&action==="draft")return {error:"Published announcements cannot become drafts.",status:400};
