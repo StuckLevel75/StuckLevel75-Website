@@ -64,8 +64,11 @@ export function makeInventory({firebaseToken,firestoreRoot,discord,staffRoleName
   const botMember=await discord(env,base+"/members/"+bot.id);
   const botRoles=botMember.roles||[];
   if(!everyone||(BigInt(everyone.deny||"0")&view)===0n||(BigInt(everyone.allow||"0")&view)!==0n)throw Error("Stock channel must explicitly deny View Channel to @everyone.");
+  // Security is an approved staff position for stock visibility, not restock authority.
+  const security=roles.filter(r=>!r.managed&&["security","security officer"].includes(staffRoleName(r)));
+  const viewers=security.length===1?[...ids,security[0].id]:ids;
   // Reject any explicit viewers other than known staff or the bot's own user/managed role.
-  for(const p of permissions){if((BigInt(p.allow||"0")&view)===0n)continue;const role=roles.find(r=>r.id===p.id);if(p.type===0&&ids.includes(p.id))continue;if(p.type===0&&botRoles.includes(p.id)&&role?.managed&&role.tags?.bot_id===bot.id)continue;if(p.type===1&&p.id===bot.id)continue;throw Error("Stock channel has a non-staff viewing permission. Review its access first.")}
+  for(const p of permissions){if((BigInt(p.allow||"0")&view)===0n)continue;const role=roles.find(r=>r.id===p.id);if(p.type===0&&viewers.includes(p.id))continue;if(p.type===0&&botRoles.includes(p.id)&&role?.managed&&role.tags?.bot_id===bot.id)continue;if(p.type===1&&p.id===bot.id)continue;console.warn("Inventory privacy check rejected",p.type===0?String(role?.name||"unknown role"):"member override");throw Error("Stock channel has a non-staff viewing permission. Review its access first.")}
   if(ids.length!==4||ids.some(id=>!permissions.some(p=>p.type===0&&p.id===id&&(BigInt(p.allow||"0")&view)!==0n&&(BigInt(p.deny||"0")&view)===0n)))throw Error("Stock-list must grant viewing access to all four staff roles.");
   return {privateChannel,publicChannel,ids,bot};
  }
