@@ -6,7 +6,9 @@ export function catalogRow(input,previous){
  const name=String(input.name||"").trim(),price=String(input.price??"").trim();
  if(!name||name.length>48||/[\r\n\u0000-\u001f]/.test(name))throw Error("Enter a product name up to 48 characters.");
  if(!/^\d{1,7}(?:\.\d{1,2})?$/.test(price))throw Error("Enter a valid price.");
- return {id:previous?.id||crypto.randomUUID(),name,priceCents:Math.round(Number(price)*100),low:quantity(input.low??"5"),quantity:previous?previous.quantity:(String(input.quantity??"").trim()===""?null:quantity(input.quantity)),reportedAt:previous?.reportedAt??null,visible:input.visible!==false};
+ const amount=previous?(input.updateQuantity===true?quantity(input.quantity):previous.quantity):(String(input.quantity??"").trim()===""?null:quantity(input.quantity));
+ const reportedAt=previous?(input.updateQuantity===true?new Date().toISOString():previous.reportedAt??null):(amount===null?null:new Date().toISOString());
+ return {id:previous?.id||crypto.randomUUID(),name,priceCents:Math.round(Number(price)*100),low:quantity(input.low??"5"),quantity:amount,reportedAt,visible:input.visible!==false};
 }
 const money=c=>"$"+(c/100).toLocaleString("en-US",{minimumFractionDigits:c%100?2:0,maximumFractionDigits:2});
 const safeName=n=>n.replace(/([\\\x60*_~|<>@])/g,"\\$1");
@@ -83,6 +85,8 @@ export function makeInventory({firebaseToken,firestoreRoot,discord,staffRoleName
   if(input.action==="product"){
    const previous=state.items.find(p=>p.id===input.id);
    if(input.id&&!previous)throw Error("Product not found.");
+   // Only an explicit stock edit changes existing stock; refuse stale counts after a restock report.
+   if(previous&&input.updateQuantity===true&&(input.expectedQuantity!==(previous.quantity??null)||input.expectedReportedAt!==(previous.reportedAt??null)))throw Error("Inventory changed or could not be saved. Refresh and retry.");
    const row=catalogRow(input,previous);
    if(state.items.some(p=>p.id!==row.id&&stockKey(p.name)===stockKey(row.name)))throw Error("Product name already exists.");
    if(!previous&&state.items.length>=25)throw Error("Catalog supports up to 25 products.");
