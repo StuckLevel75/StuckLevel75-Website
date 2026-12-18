@@ -457,14 +457,14 @@ async function discordAnnouncement(env,channel,id,method,body) {
 const STAFF_PING_PATH=firestoreRoot+"/digitalDenDiscordConfig/staffPingRole";
 const STAFF_POSITIONS=["store owner","store manager","sales associate","trainee","security officer","security"];
 const STAFF_ROLE_NAME="Staff";
-async function staffPingDocument(env){
- const r=await fetch(STAFF_PING_PATH,{headers:{Authorization:"Bearer "+await firebaseToken(env)},signal:AbortSignal.timeout(10000)});
+async function staffPingDocument(env,path=STAFF_PING_PATH){
+ const r=await fetch(path,{headers:{Authorization:"Bearer "+await firebaseToken(env)},signal:AbortSignal.timeout(10000)});
  if(r.status===404)return null;if(!r.ok)throw Error("Staff role status could not be read.");return r.json();
 }
-async function staffPingPatch(env,doc,values){
+async function staffPingPatch(env,doc,values,path=STAFF_PING_PATH){
  const q=new URLSearchParams(doc?{"currentDocument.updateTime":doc.updateTime}:{"currentDocument.exists":"false"});
  for(const k of Object.keys(values))q.append("updateMask.fieldPaths",k);
- const r=await fetch(STAFF_PING_PATH+"?"+q,{method:"PATCH",headers:{Authorization:"Bearer "+await firebaseToken(env),"Content-Type":"application/json"},body:JSON.stringify(announcementData(values)),signal:AbortSignal.timeout(10000)});
+ const r=await fetch(path+"?"+q,{method:"PATCH",headers:{Authorization:"Bearer "+await firebaseToken(env),"Content-Type":"application/json"},body:JSON.stringify(announcementData(values)),signal:AbortSignal.timeout(10000)});
  if(r.status===409||r.status===412)return null;
  if(!r.ok)throw Error("Staff role status could not be saved.");return r.json();
 }
@@ -535,6 +535,51 @@ async function syncStaffPing(env,force=false){
   if(claim)await staffPingPatch(env,claim,{roleId,status:"error",message,leaseUntil:""}).catch(()=>{});
   console.error("Staff ping role sync",message);
   return {ok:false,status:"error",roleId,message};
+ }
+}
+const MANAGEMENT_PATH=firestoreRoot+"/digitalDenDiscordConfig/managementPingRole";
+async function syncManagementPing(env){
+ const base="/guilds/"+env.DISCORD_GUILD_ID;
+ const doc=await staffPingDocument(env,MANAGEMENT_PATH),old=fromFields(doc?.fields);
+ if(Date.parse(old.leaseUntil||"")>Date.now())return;
+ let lease=await staffPingPatch(env,doc,{status:"syncing",leaseUntil:new Date(Date.now()+240000).toISOString()},MANAGEMENT_PATH);
+ if(!lease)return;
+ let roleId=old.roleId||"";
+ try{
+  const [guild,roles,channels]=await Promise.all([loaAPI(env,base),loaAPI(env,base+"/roles"),loaAPI(env,base+"/channels")]);
+  const managers=roles.filter(r=>!r.managed&&staffRoleName(r)==="store manager");
+  if(!guild.owner_id||managers.length!==1)throw Error("Cannot verify owner and Store Manager role.");
+  const matches=roles.filter(r=>staffRoleName(r)==="management");
+  if(matches.length>1||matches.some(r=>r.id!==roleId))throw Error("An existing Management role needs review.");
+  if(roleId&&!matches.length)throw Error("Management role was removed or renamed.");
+  const role=matches[0]||await loaAPI(env,base+"/roles","POST",{name:"Management",permissions:"0",mentionable:false,hoist:false});
+  if(!role?.id||role.managed||role.mentionable||role.permissions!=="0"||channels.some(c=>(c.permission_overwrites||[]).some(o=>o.id===role.id)))throw Error("Management role needs permission review.");
+  roleId=role.id;
+  lease=await staffPingPatch(env,lease,{roleId},MANAGEMENT_PATH);
+  if(!lease)throw Error("Management sync changed.");
+  const changes=[];let count=0,owner=false,after="";
+  for(let page=0;page<20;page++){
+   const batch=await loaAPI(env,base+"/members?limit=1000"+(after?"&after="+encodeURIComponent(after):""));
+   if(!Array.isArray(batch))throw Error("Incomplete member listing.");
+   for(const m of batch){
+    if(!m.user?.id||!Array.isArray(m.roles))throw Error("Incomplete member record.");
+    const isOwner=m.user.id===guild.owner_id;
+    const wanted=!m.user.bot&&(isOwner||m.roles.includes(managers[0].id));
+    if(wanted){count++;if(isOwner)owner=true}
+    if(wanted!==m.roles.includes(roleId))changes.push({id:m.user.id,add:wanted});
+   }
+   if(batch.length<1000){after="";break}
+   after=batch.at(-1).user.id;
+  }
+  if(!owner||after)throw Error("Incomplete management membership.");
+  changes.sort((a,b)=>Number(a.add)-Number(b.add));
+  for(const c of changes.slice(0,15))await loaAPI(env,base+"/members/"+c.id+"/roles/"+roleId,c.add?"PUT":"DELETE");
+  const complete=changes.length<=15;
+  const result=await staffPingPatch(env,lease,{roleId,status:complete?"ready":"pending",memberCount:String(count),leaseUntil:"",message:"",lastAttemptAt:new Date().toISOString()},MANAGEMENT_PATH);
+  if(complete&&result&&(!old.roleId||changes.length||old.status!=="ready"))console.log("Management role synced",roleId,"members",count,"changes",changes.length);
+ }catch(e){
+  if(lease)await staffPingPatch(env,lease,{status:"error",message:String(e.message).slice(0,200),leaseUntil:""},MANAGEMENT_PATH).catch(()=>{});
+  throw e;
  }
 }
 async function staffPingForAnnouncement(env){
@@ -1089,7 +1134,7 @@ async function postRestockPanel(env) {
 }
 
 export default {
- async scheduled(event,env,ctx){ctx.waitUntil(loaTick(env));ctx.waitUntil(inventory.syncIfNeeded(env).catch(e=>console.error("Inventory sync retry",e.message)));ctx.waitUntil(syncStaffPing(env).then(()=>saleAnnouncementTick(env)).catch(e=>console.error("Staff sale schedule",e.message)))},
+ async scheduled(event,env,ctx){ctx.waitUntil(syncManagementPing(env).catch(e=>console.error("Management ping sync",e.message)));ctx.waitUntil(loaTick(env));ctx.waitUntil(inventory.syncIfNeeded(env).catch(e=>console.error("Inventory sync retry",e.message)));ctx.waitUntil(syncStaffPing(env).then(()=>saleAnnouncementTick(env)).catch(e=>console.error("Staff sale schedule",e.message)))},
  async fetch(request,env,ctx) {
   const url=new URL(request.url),origin=request.headers.get("Origin");
   const remingtonOrigin="https://remington.stucklevel75.com";
