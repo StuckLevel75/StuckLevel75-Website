@@ -71,7 +71,6 @@ export function makeInventory({firebaseToken,firestoreRoot,discord,staffRoleName
   for(const p of permissions){if((BigInt(p.allow||"0")&view)===0n)continue;const role=roles.find(r=>r.id===p.id);if(p.type===0&&viewers.includes(p.id))continue;if(p.type===0&&botRoles.includes(p.id)&&role?.managed&&role.tags?.bot_id===bot.id)continue;if(p.type===1&&p.id===bot.id)continue;
    // An explicit owner entry is safe only when Discord confirms the guild owner.
    if(p.type===1&&p.id&&(await discord(env,base)).owner_id===p.id)continue;
-   if(p.type===0&&role?.name==="DD Setup"&&(BigInt(role.permissions||"0")&8n)!==0n)continue;
    console.warn("Inventory privacy check rejected",p.type===0?String(role?.name||"unknown role"):"member override");throw Error("Stock channel has a non-staff viewing permission. Review its access first.")}
   if(ids.length!==4||ids.some(id=>!permissions.some(p=>p.type===0&&p.id===id&&(BigInt(p.allow||"0")&view)!==0n&&(BigInt(p.deny||"0")&view)===0n)))throw Error("Stock-list must grant viewing access to all four staff roles.");
   return {privateChannel,publicChannel,ids,bot};
