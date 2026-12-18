@@ -439,7 +439,7 @@ const fieldValue=value=>typeof value==="string"?{stringValue:value}:typeof value
 const fromFields=fields=>Object.fromEntries(Object.entries(fields||{}).map(([k,v])=>[k,v.stringValue??v.booleanValue??null]));
 async function announcementStore(env,path,method="GET",body) {
  const access=await firebaseToken(env);
- const response=await fetch(firestoreRoot+"/"+ANNOUNCEMENT_COLLECTION+path,{method,headers:{Authorization:"Bearer "+access,...(body?{"Content-Type":"application/json"}:{})},...(body?{body:JSON.stringify(body)}:{})});
+ const response=await fetch(firestoreRoot+"/"+ANNOUNCEMENT_COLLECTION+path,{method,signal:AbortSignal.timeout(10000),headers:{Authorization:"Bearer "+access,...(body?{"Content-Type":"application/json"}:{})},...(body?{body:JSON.stringify(body)}:{})});
  if(!response.ok){if(response.status===404)return null;throw Error("Announcement database request failed (HTTP "+response.status+")")}
  return method==="DELETE"?{}:response.json();
 }
@@ -447,48 +447,221 @@ function announcementData(value) {return {fields:Object.fromEntries(Object.entri
 async function discordAnnouncement(env,channel,id,method,body) {
  if(!env.DISCORD_BOT_TOKEN)throw Error("Discord bot token is not configured");
  const response=await fetch("https://discord.com/api/v10/channels/"+ANNOUNCEMENT_CHANNELS[channel]+"/messages"+(id?"/"+encodeURIComponent(id):""),{
-  method,headers:{Authorization:"Bot "+env.DISCORD_BOT_TOKEN,...(body?{"Content-Type":"application/json"}:{})},...(body?{body:JSON.stringify(body)}:{})
+  method,signal:AbortSignal.timeout(10000),headers:{Authorization:"Bot "+env.DISCORD_BOT_TOKEN,...(body?{"Content-Type":"application/json"}:{})},...(body?{body:JSON.stringify(body)}:{})
  });
  if(method==="DELETE"&&response.status===404)return {alreadyMissing:true};
  if(!response.ok)throw Error("Discord "+method+" failed (HTTP "+response.status+"). Check the bot message and channel.");
  return method==="DELETE"?{}:response.json();
 }
-function discordBody(item) {
- return {content:item.mention==="everyone"?"@everyone": "",allowed_mentions:{parse:item.mention==="everyone"?["everyone"]:[]},embeds:[{title:item.title,description:item.message,color:0x9d55db,footer:{text:"Remington's Digital Den"}}]};
+
+const STAFF_PING_PATH=firestoreRoot+"/digitalDenDiscordConfig/staffPingRole";
+const STAFF_POSITIONS=["store owner","store manager","sales associate","trainee","security officer","security"];
+const STAFF_ROLE_NAME="Staff";
+async function staffPingDocument(env){
+ const r=await fetch(STAFF_PING_PATH,{headers:{Authorization:"Bearer "+await firebaseToken(env)},signal:AbortSignal.timeout(10000)});
+ if(r.status===404)return null;if(!r.ok)throw Error("Staff role status could not be read.");return r.json();
 }
-async function handleAnnouncement(env,request) {
- const url=new URL(request.url);
- const parts=url.pathname.split("/").filter(Boolean),id=parts[2]||"";
- const method=request.method;
+async function staffPingPatch(env,doc,values){
+ const q=new URLSearchParams(doc?{"currentDocument.updateTime":doc.updateTime}:{"currentDocument.exists":"false"});
+ for(const k of Object.keys(values))q.append("updateMask.fieldPaths",k);
+ const r=await fetch(STAFF_PING_PATH+"?"+q,{method:"PATCH",headers:{Authorization:"Bearer "+await firebaseToken(env),"Content-Type":"application/json"},body:JSON.stringify(announcementData(values)),signal:AbortSignal.timeout(10000)});
+ if(r.status===409||r.status===412)return null;
+ if(!r.ok)throw Error("Staff role status could not be saved.");return r.json();
+}
+function staffPositionIds(roles){
+ const groups=["store owner","store manager","sales associate","trainee","security"].map(name=>roles.filter(r=>!r.managed&&(name==="security"?["security","security officer"].includes(staffRoleName(r)):staffRoleName(r)===name)));
+ if(groups.some(g=>g.length>1)||groups.slice(0,3).some(g=>g.length!==1))throw Error("Staff position roles are missing or ambiguous. Review Discord roles.");
+ return new Set(groups.flat().map(r=>r.id));
+}
+function findStaffPingRole(roles,channels){
+ const matches=roles.filter(r=>staffRoleName(r)==="staff");
+ if(matches.length>1)throw Error("Multiple Staff roles exist. Review Discord roles.");
+ const role=matches[0];
+ if(role&&(role.managed||BigInt(role.permissions||"0")!==0n||channels.some(c=>(c.permission_overwrites||[]).some(o=>o.type===0&&o.id===role.id&&(BigInt(o.allow||"0")!==0n||BigInt(o.deny||"0")!==0n)))))throw Error("The existing Staff role has permissions or channel overrides. Keep the ping role permission-free.");
+ return role;
+}
+async function staffPingSnapshot(env){
+ const base="/guilds/"+env.DISCORD_GUILD_ID;
+ const [roles,channels,bot]=await Promise.all([loaAPI(env,base+"/roles"),loaAPI(env,base+"/channels"),loaAPI(env,"/users/@me")]);
+ const positions=staffPositionIds(roles),role=findStaffPingRole(roles,channels);
+ return {base,roles,channels,bot,positions,role};
+}
+async function syncStaffPing(env,force=false){
+ const oldDoc=await staffPingDocument(env),old=fromFields(oldDoc?.fields);
+ const now=Date.now();
+ if(Date.parse(old.leaseUntil||"")>now)return {ok:false,status:"syncing",roleId:old.roleId||"",message:"Staff role sync is already running."};
+ if(!force&&Date.parse(old.lastAttemptAt||"")>now-15*60000)return {ok:old.status==="ready",...old};
+ let claim=await staffPingPatch(env,oldDoc,{status:"syncing",lastAttemptAt:new Date(now).toISOString(),leaseUntil:new Date(now+4*60000).toISOString()});
+ if(!claim)return {ok:false,status:"syncing",message:"Staff role sync is already running."};
+ let roleId=old.roleId||"";
+ try{
+  const cfg=await staffPingSnapshot(env);
+  let role=cfg.role;
+  if(!role)role=await loaAPI(env,cfg.base+"/roles","POST",{name:STAFF_ROLE_NAME,permissions:"0",mentionable:false,hoist:false});
+  if(!role?.id)throw Error("Discord did not create the Staff role.");
+  roleId=role.id;
+  if(role.name!==STAFF_ROLE_NAME||role.mentionable)role=await loaAPI(env,cfg.base+"/roles/"+role.id,"PATCH",{name:STAFF_ROLE_NAME,mentionable:false});
+  claim=await staffPingPatch(env,claim,{roleId});
+  if(!claim)throw Error("Staff role sync changed; retry.");
+  const members=[];let after="";
+  for(let page=0;page<20;page++){
+   let batch;
+   try{batch=await loaAPI(env,cfg.base+"/members?limit=1000"+(after?"&after="+encodeURIComponent(after):""))}catch(e){throw Error("Staff role exists, but member listing failed. Enable the bot's Server Members Intent and retry ("+e.message+").")}
+   if(!Array.isArray(batch))throw Error("Discord member listing was incomplete.");
+   members.push(...batch);
+   if(batch.length<1000){after="";break}
+   const last=batch[batch.length-1]?.user?.id;if(!last||last===after)throw Error("Discord member listing was incomplete.");after=last;
+  }
+  if(after)throw Error("Staff member list exceeds the safe sync limit.");
+  const changes=[];
+  let employees=0;
+  for(const m of members){
+   if(!m.user?.id||!Array.isArray(m.roles))throw Error("Discord member listing was incomplete.");
+   const shouldHave=!m.user.bot&&m.roles.some(id=>cfg.positions.has(id));
+   const has=m.roles.includes(roleId);
+   if(shouldHave)employees++;
+   if(shouldHave!==has)changes.push({id:m.user.id,add:shouldHave});
+  }
+  // Remove former employees before adding current ones; never change position roles.
+  changes.sort((a,b)=>Number(a.add)-Number(b.add));
+  for(const c of changes.slice(0,20))await loaAPI(env,cfg.base+"/members/"+c.id+"/roles/"+roleId,c.add?"PUT":"DELETE");
+  const complete=changes.length<=20;
+  const status=complete?"ready":"pending",message=complete?"@Staff synced to "+employees+" employee(s).":"@Staff sync is continuing in batches.";
+  const saved=await staffPingPatch(env,claim,{roleId,status,message,employeeCount:String(employees),leaseUntil:"",lastAttemptAt:complete?new Date().toISOString():"",...(complete?{lastSyncedAt:new Date().toISOString()}:{})});
+  if(!saved)throw Error("Staff role sync status changed; retry.");
+  return {ok:complete,status,roleId,message,employeeCount:String(employees)};
+ }catch(e){
+  const message=String(e.message||"Staff role sync failed.").slice(0,500);
+  if(claim)await staffPingPatch(env,claim,{roleId,status:"error",message,leaseUntil:""}).catch(()=>{});
+  console.error("Staff ping role sync",message);
+  return {ok:false,status:"error",roleId,message};
+ }
+}
+async function staffPingForAnnouncement(env){
+ let state=fromFields((await staffPingDocument(env))?.fields);
+ if(state.status!=="ready"){
+  const result=await syncStaffPing(env,true);
+  if(!result.ok)throw Error(result.message||"Wait for Staff role sync or use Sync Staff Role.");
+  state=result;
+ }
+ const cfg=await staffPingSnapshot(env);
+ if(!cfg.role||cfg.role.id!==state.roleId)throw Error("Staff role changed. Sync Staff Role and retry.");
+ const channel=cfg.channels.find(c=>c.id===ANNOUNCEMENT_CHANNELS.staff&&c.type===0);
+ if(!channel)throw Error("Private Staff Updates channel is missing.");
+ const view=1024n,overwrites=channel.permission_overwrites||[],everyone=overwrites.find(o=>o.id===env.DISCORD_GUILD_ID&&o.type===0);
+ const botRoles=cfg.roles.filter(r=>r.managed&&r.tags?.bot_id===cfg.bot?.id).map(r=>r.id);
+ const allowed=new Set([...cfg.positions,cfg.role.id,cfg.bot?.id,...botRoles]);
+ const visible=o=>(BigInt(o.allow||"0")&view)!==0n;
+ if(!everyone||(BigInt(everyone.deny||"0")&view)===0n||visible(everyone)||overwrites.some(o=>visible(o)&&!allowed.has(o.id)))throw Error("Private Staff Updates is not restricted to staff. Review the channel's View Channel permissions before publishing a sale.");
+ // A permission-free Staff role is for pings only; existing position roles retain their channel access.
+ const missing=cfg.roles.filter(r=>cfg.positions.has(r.id)&&(BigInt(r.permissions||"0")&8n)===0n&&!overwrites.some(o=>o.type===0&&o.id===r.id&&visible(o)&&(BigInt(o.deny||"0")&view)===0n));
+ if(missing.length)throw Error("Private Staff Updates needs View Channel access for: "+missing.map(r=>r.name).join(", ")+". Update the existing staff channel permissions.");
+ // A non-mentionable role prevents public spam. The bot must be allowed to mention roles.
+ const member=await loaAPI(env,cfg.base+"/members/"+cfg.bot.id);
+ const basePerm=cfg.roles.filter(r=>r.id===env.DISCORD_GUILD_ID||member.roles.includes(r.id)).reduce((p,r)=>p|BigInt(r.permissions||"0"),0n);
+ if((basePerm&8n)===0n){
+  let perms=(basePerm&~BigInt(everyone.deny||"0"))|BigInt(everyone.allow||"0"),allow=0n,deny=0n;
+  for(const o of overwrites.filter(o=>o.type===0&&member.roles.includes(o.id))){allow|=BigInt(o.allow||"0");deny|=BigInt(o.deny||"0")}
+  perms=(perms&~deny)|allow;
+  const userOverride=overwrites.find(o=>o.type===1&&o.id===cfg.bot.id);
+  if(userOverride)perms=(perms&~BigInt(userOverride.deny||"0"))|BigInt(userOverride.allow||"0");
+  if((perms&131072n)===0n)throw Error("The bot needs Mention Everyone, Here, and All Roles permission in Private Staff Updates.");
+ }
+ return cfg.role.id;
+}
+function saleExpiryLabel(iso){return "<t:"+Math.floor(Date.parse(iso)/1000)+":F> (<t:"+Math.floor(Date.parse(iso)/1000)+":R>)";}
+function discordBody(item,roleId="",expired=false,notify=true){
+ const sale=item.type==="sale",title=sale?(expired?"🔴 EXPIRED · ":"🟢 SALE · ")+item.title:item.title;
+ const mention=notify&&!expired?item.mention:"none";
+ const content=mention==="everyone"?"@everyone":mention==="staff"&&roleId?"<@&"+roleId+">":"";
+ const embed={title:title.slice(0,256),description:item.message,color:sale?(expired?0xe74c3c:0x2ecc71):0x9d55db,footer:{text:"Remington's Digital Den"}};
+ if(sale){
+  embed.fields=[{name:expired?"Sale ended":"Sale ends",value:saleExpiryLabel(item.expiresAt)},...(expired?[{name:"Status",value:"Expired — stop using this ad."}]:[{name:"Copy & paste ad",value:"```\n"+item.adText+"\n```"}])];
+ }
+ return {content,allowed_mentions:{parse:mention==="everyone"?["everyone"]:[],roles:mention==="staff"&&roleId?[roleId]:[]},embeds:[embed]};
+}
+async function announcementPatch(env,doc,values){
+ const id=doc.name.split("/").pop(),q=new URLSearchParams({"currentDocument.updateTime":doc.updateTime});
+ for(const key of Object.keys(values))q.append("updateMask.fieldPaths",key);
+ const r=await fetch(firestoreRoot+"/"+ANNOUNCEMENT_COLLECTION+"/"+id+"?"+q,{method:"PATCH",headers:{Authorization:"Bearer "+await firebaseToken(env),"Content-Type":"application/json"},body:JSON.stringify(announcementData(values)),signal:AbortSignal.timeout(10000)});
+ if(r.status===409||r.status===412)return null;
+ if(!r.ok)throw Error("Announcement status could not be saved.");return r.json();
+}
+async function expireSale(env,doc,roleId){
+ const item=fromFields(doc.fields),id=doc.name.split("/").pop(),now=Date.now();
+ if(item.type!=="sale"||item.expirationPending!==true||!["published","expired","expiring"].includes(item.status)||!(Date.parse(item.expiresAt)<=now)||Date.parse(item.expirationLeaseUntil||"")>now)return;
+ let claim=await announcementPatch(env,doc,{status:item.status==="published"?"expiring":item.status,expirationLeaseUntil:new Date(now+4*60000).toISOString()});
+ if(!claim)return;
+ try{
+  if(item.status!=="expired"){
+   try{await discordAnnouncement(env,"staff",item.discordMessageId,"PATCH",discordBody(item,"",true,false))}
+   catch(e){if(!String(e.message).includes("HTTP 404"))throw e}
+   claim=await announcementPatch(env,claim,{status:"expired",updatedAt:new Date().toISOString()});
+   if(!claim)return;
+  }
+  roleId=roleId||await staffPingForAnnouncement(env);
+  const marker="Sale expiry · "+id;
+  // Recover a sent reminder after a transient Firestore failure without pinging twice.
+  const recent=await loaAPI(env,"/channels/"+ANNOUNCEMENT_CHANNELS.staff+"/messages?limit=100");
+  const prior=recent.find(m=>m.embeds?.some(e=>e.footer?.text===marker)&&m.author?.bot);
+  let alertId=prior?.id||"";
+  if(!alertId){
+   const sent=await discordAnnouncement(env,"staff","","POST",{nonce:id.replace(/-/g,"").slice(0,24),enforce_nonce:true,content:"<@&"+roleId+"> Sale expired — stop using this ad.",allowed_mentions:{parse:[],roles:[roleId]},embeds:[{title:"🔴 "+item.title.slice(0,250),description:"This sale has ended. Do not post its ad or use its sale pricing.",color:0xe74c3c,fields:[{name:"Expired",value:saleExpiryLabel(item.expiresAt)}],footer:{text:marker}}]});
+   alertId=sent.id;
+  }
+  if(!alertId)throw Error("Discord did not return an expiry alert ID.");
+  await announcementPatch(env,claim,{expirationPending:false,expirationLeaseUntil:"",expiryAlertId:alertId,expiryAlertSentAt:new Date().toISOString(),expirationError:""});
+ }catch(e){
+  if(claim)await announcementPatch(env,claim,{expirationLeaseUntil:"",expirationError:String(e.message||"Sale expiration failed.").slice(0,300)}).catch(()=>{});
+  console.error("Sale expiration",id,e.message);
+ }
+}
+async function saleAnnouncementTick(env){
+ const headers={Authorization:"Bearer "+await firebaseToken(env),"Content-Type":"application/json"};
+ const q=await fetch(firestoreRoot+":runQuery",{method:"POST",headers,signal:AbortSignal.timeout(10000),body:JSON.stringify({structuredQuery:{from:[{collectionId:ANNOUNCEMENT_COLLECTION}],where:{fieldFilter:{field:{fieldPath:"expirationPending"},op:"EQUAL",value:{booleanValue:true}}}}})});
+ if(!q.ok)throw Error("Sale expiration query failed (HTTP "+q.status+").");
+ const due=(await q.json()).map(x=>x.document).filter(d=>d&&Date.parse(d.fields?.expiresAt?.stringValue||"")<=Date.now()&&!(Date.parse(d.fields?.expirationLeaseUntil?.stringValue||"")>Date.now())).slice(0,10);
+ if(!due.length)return;
+ for(const doc of due)await expireSale(env,doc,"");
+}
+async function handleAnnouncement(env,request){
+ const url=new URL(request.url),parts=url.pathname.split("/").filter(Boolean),id=parts[2]||"",method=request.method;
  if(method==="GET"&&!id){
-  const result=await announcementStore(env,"?pageSize=100");
-  return {items:(result?.documents||[]).map(d=>({id:d.name.split("/").pop(),...fromFields(d.fields)})).sort((a,b)=>(b.updatedAt||"").localeCompare(a.updatedAt||""))};
+  const docs=[];let page="";
+  do{const result=await announcementStore(env,"?pageSize=100"+(page?"&pageToken="+encodeURIComponent(page):""));docs.push(...(result?.documents||[]));page=result?.nextPageToken||""}while(page);
+  return {items:docs.map(d=>({id:d.name.split("/").pop(),...fromFields(d.fields)})).sort((a,b)=>(b.updatedAt||"").localeCompare(a.updatedAt||""))};
  }
  if(!["POST","PATCH","DELETE"].includes(method))return {error:"Unsupported action",status:405};
  if(id&&!/^[a-f0-9-]{36}$/.test(id))return {error:"Invalid announcement",status:400};
  const existing=id?await announcementStore(env,"/"+id):null;
  if(id&&!existing)return {error:"Announcement not found",status:404};
  const old=existing?fromFields(existing.fields):null;
+ if(old&&(old.status==="expiring"||Date.parse(old.expirationLeaseUntil||"")>Date.now()||old.status==="expired"&&old.expirationPending===true))return {error:"This sale is being expired. Refresh in a few minutes.",status:409};
  if(method==="DELETE"){
-  if(old.status==="published"&&old.discordMessageId)await discordAnnouncement(env,old.channel,old.discordMessageId,"DELETE");
-  await announcementStore(env,"/"+id,"DELETE");
-  return {ok:true};
+  if(["published","expired"].includes(old?.status)&&old.discordMessageId)await discordAnnouncement(env,old.channel,old.discordMessageId,"DELETE");
+  await announcementStore(env,"/"+id,"DELETE");return {ok:true};
  }
  if(Number(request.headers.get("Content-Length")||0)>12000)return {error:"Message too large",status:413};
- const data=await request.json();
- const title=typeof data.title==="string"?data.title.trim():"";
- const message=typeof data.message==="string"?data.message.trim():"";
- const channel=data.channel,mention=data.mention||"none",action=data.action||"draft";
- if(!title||title.length>256||!message||message.length>4000||!ANNOUNCEMENT_CHANNELS[channel]||!["none","everyone"].includes(mention)||mention==="everyone"&&!["public","staff"].includes(channel)||!["draft","publish"].includes(action))return {error:"Check title, message, channel, and notification",status:400};
- if(old?.status==="published"&&channel!==old.channel)return {error:"Published announcements cannot change channels",status:400};
- if(old?.status==="published"&&action==="draft")return {error:"Published announcements cannot become drafts",status:400};
- const now=new Date().toISOString(),record={title,message,channel,mention,status:action==="publish"?"published":"draft",updatedAt:now,createdAt:old?.createdAt||now,discordMessageId:old?.discordMessageId||""};
+ const data=await request.json(),title=typeof data.title==="string"?data.title.trim():"",message=typeof data.message==="string"?data.message.trim():"";
+ const type=data.type==="sale"?"sale":"announcement",sale=type==="sale";
+ const channel=sale?"staff":data.channel,mention=sale?"staff":data.mention||"none",action=data.action||"draft";
+ const adText=sale&&typeof data.adText==="string"?data.adText:"";
+ const expiresAt=sale&&typeof data.expiresAt==="string"&&Number.isFinite(Date.parse(data.expiresAt))?new Date(data.expiresAt).toISOString():"";
+ if(!title||title.length>(sale?238:256)||!message||message.length>4000||!["public","staff"].includes(channel)||!["none","everyone","staff"].includes(mention)||mention==="staff"&&channel!=="staff"||!["draft","publish"].includes(action))return {error:"Check title, message, channel, and notification.",status:400};
+ if(sale&&(!adText.trim()||adText.length>990||adText.includes("```")||!expiresAt||Date.parse(expiresAt)<=Date.now()))return {error:"Enter a future sale expiration and copy-ready ad (1–990 characters, no triple backticks).",status:400};
+ if(old?.status==="expired")return {error:"Expired sales cannot be republished. Create a new sale.",status:409};
+ if(old?.status==="published"&&(channel!==old.channel||type!==(old.type||"announcement")))return {error:"Published announcements cannot change channel or type.",status:400};
+ if(old?.status==="published"&&action==="draft")return {error:"Published announcements cannot become drafts.",status:400};
+ const now=new Date().toISOString(),record={type,title,message,channel,mention,adText,expiresAt,status:action==="publish"?"published":"draft",updatedAt:now,createdAt:old?.createdAt||now,discordMessageId:old?.discordMessageId||"",expirationPending:sale&&action==="publish",expirationLeaseUntil:"",expirationError:"",expiryAlertId:"",expiryAlertSentAt:""};
  if(action==="publish"){
-  const sent=await discordAnnouncement(env,channel,old?.discordMessageId||"",(old?.discordMessageId?"PATCH":"POST"),discordBody(record));
+  const roleId=mention==="staff"?await staffPingForAnnouncement(env):"";
+  const sent=await discordAnnouncement(env,channel,old?.discordMessageId||"",old?.discordMessageId?"PATCH":"POST",discordBody(record,roleId,false,!old?.discordMessageId));
   record.discordMessageId=sent.id;
  }
  const target=id||crypto.randomUUID();
- const stored=await announcementStore(env,"/"+target+(id?"?updateMask.fieldPaths=title&updateMask.fieldPaths=message&updateMask.fieldPaths=channel&updateMask.fieldPaths=mention&updateMask.fieldPaths=status&updateMask.fieldPaths=updatedAt&updateMask.fieldPaths=createdAt&updateMask.fieldPaths=discordMessageId":""),id?"PATCH":"PATCH",announcementData(record));
+ const q=new URLSearchParams(existing?{"currentDocument.updateTime":existing.updateTime}:{"currentDocument.exists":"false"});
+ for(const k of Object.keys(record))q.append("updateMask.fieldPaths",k);
+ await announcementStore(env,"/"+target+"?"+q,"PATCH",announcementData(record));
  return {ok:true,id:target,item:{...record,id:target}};
 }
 
@@ -912,7 +1085,7 @@ async function postRestockPanel(env) {
 }
 
 export default {
- async scheduled(event,env,ctx){ctx.waitUntil(loaTick(env));ctx.waitUntil(inventory.syncIfNeeded(env).catch(e=>console.error("Inventory sync retry",e.message)))},
+ async scheduled(event,env,ctx){ctx.waitUntil(loaTick(env));ctx.waitUntil(inventory.syncIfNeeded(env).catch(e=>console.error("Inventory sync retry",e.message)));ctx.waitUntil(syncStaffPing(env).then(()=>saleAnnouncementTick(env)).catch(e=>console.error("Staff sale schedule",e.message)))},
  async fetch(request,env,ctx) {
   const url=new URL(request.url),origin=request.headers.get("Origin");
   const remingtonOrigin="https://remington.stucklevel75.com";
@@ -1001,6 +1174,15 @@ export default {
     const authorization=request.headers.get("Authorization")||"";
     if(!authorization.startsWith("Bearer ")||!await verifyAdminToken(env,authorization.slice(7)))return json({error:"Administrator access required"},403,cors);
     try{return json(await botDiagnostics(env),200,cors)}catch(e){console.error("Bot diagnostics failed",e.message);return json({error:"Could not complete Discord bot checks"},502,cors)}
+  }
+  if(url.pathname==="/admin/announcements/staff-role"&&["GET","POST"].includes(request.method)){
+    if(!adminOriginAllowed)return json({error:"Invalid origin"},403,cors);
+    const authorization=request.headers.get("Authorization")||"";
+    if(!authorization.startsWith("Bearer ")||!await verifyStaffPermission(env,authorization.slice(7),"announcements"))return json({error:"Administrator access required"},403,cors);
+    if(request.method==="POST"&&!await verifyAdminToken(env,authorization.slice(7)))return json({error:"Only the owner can sync the Staff role."},403,cors);
+    try{if(request.method==="POST")return json(await syncStaffPing(env,true),200,cors);
+      const state=fromFields((await staffPingDocument(env))?.fields);return json({status:state.status||"pending",roleId:state.roleId||"",message:state.message||"Staff role sync has not run yet.",lastSyncedAt:state.lastSyncedAt||"",employeeCount:state.employeeCount||""},200,cors);
+    }catch(e){return json({error:e.message},502,cors)}
   }
   if(url.pathname.startsWith("/admin/announcements")&&["GET","POST","PATCH","DELETE"].includes(request.method)) {
     if(!adminOriginAllowed)return json({error:"Invalid origin"},403,cors);
