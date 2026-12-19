@@ -871,6 +871,26 @@ function warnLater(env,ctx,skip){ctx.waitUntil(warnings(env,skip).catch(e=>conso
 async function opsView(env,request,url,cors){
  const token=request.headers.get("Authorization")||"";
  if(!token.startsWith("Bearer ")||!await verifyAdminToken(env,token.slice(7)))return json({error:"Owner only"},403,cors);
+ if(request.method==="POST"&&url.searchParams.get("action")==="deleteRestock"){
+  const {id,revision}=await request.json();
+  if(!/^(?:[a-f0-9-]{36}|\d{17,22})$/i.test(id)||typeof id!=="string")return json({error:"Invalid request ID."},400,cors);
+  const doc=await restockFirestore(env,id);
+  if(!doc)return json({deleted:true},200,cors);
+  const record=fromFields(doc.fields);
+  if(!revision||doc.updateTime!==revision||!["pending","approved"].includes(record.status))return json({error:"Request changed. Refresh and review it again."},409,cors);
+  if(record.messageId){
+   if(!/^\d{17,22}$/.test(record.messageId))return json({error:"Invalid Discord message ID."},409,cors);
+   const path="/channels/"+RESTOCK_CHANNEL+"/messages/"+record.messageId;
+   try{
+    const msg=await loaAPI(env,path);
+    if(msg.author?.id!==env.DISCORD_CLIENT_ID||!msg.components?.some(row=>row.components?.some(c=>c.custom_id==="restock:restocked:"+id)))return json({error:"Discord post does not match this request."},409,cors);
+    await loaAPI(env,path,"DELETE");
+   }catch(e){if(e.message!=="Discord HTTP 404")return json({error:"Discord removal failed. The request was kept. Retry after checking bot permissions."},502,cors)}
+  }
+  const r=await fetch(firestoreRoot+"/"+RESTOCK_COLLECTION+"/"+encodeURIComponent(id)+"?currentDocument.updateTime="+encodeURIComponent(revision),{method:"DELETE",headers:{Authorization:"Bearer "+await firebaseToken(env)}});
+  if(!r.ok&&r.status!==404)return json({error:"Discord post cleared, but the record could not be removed. Refresh and retry."},409,cors);
+  return json({deleted:true},200,cors);
+ }
  const month=url.searchParams.get("month");
  if(!/^20\d\d-(0[1-9]|1[012])$/.test(month))return json({error:"Select a month"},400,cors);
  const path=firestoreRoot+"/digitalDenDiscordConfig/hours-"+month,base="/guilds/"+env.DISCORD_GUILD_ID;
@@ -899,9 +919,9 @@ async function opsView(env,request,url,cors){
  if(filter)q.where={fieldFilter:{field:{fieldPath:filter},op:"EQUAL",value:{stringValue:value}}};
  const r=await fetch(firestoreRoot+":runQuery",{method:"POST",headers:{Authorization:"Bearer "+await firebaseToken(env),"Content-Type":"application/json"},body:JSON.stringify({structuredQuery:q})});
  if(!r.ok)throw Error("Dashboard query failed "+r.status);
- return (await r.json()).filter(d=>d.document).map(d=>fromFields(d.document.fields));
+ return (await r.json()).filter(d=>d.document).map(d=>({...fromFields(d.document.fields),id:d.document.name.split("/").pop(),revision:d.document.updateTime}));
  }
- const [apps,requests,sales,catalog]=await Promise.all([rows("applications",["status","archived"],"businessId","digital-den"),rows(RESTOCK_COLLECTION,["status","item"]),rows(ANNOUNCEMENT_COLLECTION,["title","type","expiresAt"],"status","published"),inventory.get(env)]);
+ const [apps,requests,sales,catalog]=await Promise.all([rows("applications",["status","archived"],"businessId","digital-den"),rows(RESTOCK_COLLECTION,["status","item","createdAt"]),rows(ANNOUNCEMENT_COLLECTION,["title","type","expiresAt"],"status","published"),inventory.get(env)]);
  return json({team,version,items:catalog.state.items,pending:apps.filter(a=>!a.archived&&(!a.status||a.status==="pending")).length,requests:requests.filter(r=>["pending","approved"].includes(r.status)),sales:sales.filter(s=>s.type==="sale"&&Date.parse(s.expiresAt)>Date.now())},200,cors)
 }
 async function inventoryInteractionReply(i,content,components=[]){
