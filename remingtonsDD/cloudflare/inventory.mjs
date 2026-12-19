@@ -178,5 +178,5 @@ export function makeInventory({firebaseToken,firestoreRoot,discord,staffRoleName
   if(pub.staff?.signature===JSON.stringify(bodies.staff)&&pub.public?.signature===JSON.stringify(bodies.public))return;
   return sync(env);
  }
- return {get,save,sync,report,permitted,syncIfNeeded,autoConfigure};
+ return {get,save,sync,report,permitted,syncIfNeeded,autoConfigure,channels};
 }

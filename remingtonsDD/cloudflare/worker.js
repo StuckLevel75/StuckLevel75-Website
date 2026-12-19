@@ -855,8 +855,57 @@ async function loaTick(env){
  }while(page);
 }
 
-async function inventoryInteractionReply(i,content){
- const response=await fetch("https://discord.com/api/v10/webhooks/"+i.application_id+"/"+i.token+"/messages/@original",{method:"PATCH",headers:{"Content-Type":"application/json"},body:JSON.stringify({content,allowed_mentions:{parse:[]}})});
+const mgId="1583392372417372201";
+async function warnings(env,skip){
+ const path=firestoreRoot+"/digitalDenDiscordConfig/stockWarnings",doc=await staffPingDocument(env,path),prev=JSON.parse(doc?.fields?.levels?.stringValue||"{}"),{state}=await inventory.get(env);
+ const levels=Object.fromEntries(state.items.map(p=>[p.id,p.quantity===null?0:p.quantity===0?2:p.quantity<=p.low?1:0]));
+ if(doc&&JSON.stringify(prev)===JSON.stringify(levels))return;
+ const low=state.items.filter(p=>doc&&p.id!==skip&&levels[p.id]>(prev[p.id]||0));
+ if(low.length)await inventory.channels(env,state);
+ const claim=await staffPingPatch(env,doc,{levels:JSON.stringify(levels)},path);
+ if(!claim||!low.length)return;
+ try{await loaAPI(env,"/channels/"+state.staffChannel+"/messages","POST",{content:"<@&"+mgId+"> Stock alert",embeds:[{title:"Restock needed",color:0xf39c32,description:low.map(p=>(p.quantity?"🟠 ":"🔴 ")+p.name+" — "+p.quantity+" left (minimum "+p.low+")").join("\n")}],allowed_mentions:{parse:[],roles:[mgId]}})}
+ catch(e){await staffPingPatch(env,claim,{levels:JSON.stringify(prev)},path);throw e}
+}
+function warnLater(env,ctx,skip){ctx.waitUntil(warnings(env,skip).catch(e=>console.error("Stock warning",e.message)))}
+async function opsView(env,request,url,cors){
+ const token=request.headers.get("Authorization")||"";
+ if(!token.startsWith("Bearer ")||!await verifyAdminToken(env,token.slice(7)))return json({error:"Owner only"},403,cors);
+ const month=url.searchParams.get("month");
+ if(!/^20\d\d-(0[1-9]|1[012])$/.test(month))return json({error:"Select a month"},400,cors);
+ const path=firestoreRoot+"/digitalDenDiscordConfig/hours-"+month,base="/guilds/"+env.DISCORD_GUILD_ID;
+ const doc=await staffPingDocument(env,path),saved=JSON.parse(doc?.fields?.entries?.stringValue||"{}"),version=doc?.updateTime||"";
+ const positions=staffPositionIds(await loaAPI(env,base+"/roles")),team=[];
+ let after="";
+ do{
+ const batch=await loaAPI(env,base+"/members?limit=1000"+after);
+ for(const m of batch)if(!m.user.bot&&m.roles.some(r=>positions.has(r)))team.push({id:m.user.id,name:m.nick||m.user.global_name||m.user.username,hours:saved[m.user.id]?.hours??null});
+ after=batch.length===1000?"&after="+batch.at(-1).user.id:"";
+ }while(after);
+ if(request.method==="POST"){
+ const body=await request.json(),conflict=()=>json({error:"Hours changed elsewhere. Refresh first."},409,cors);
+ if(body.version!==version)return conflict();
+ for(const {id,hours} of body.changes){
+ const member=team.find(m=>m.id===id);
+ if(!member||!(hours===null||Number.isFinite(hours)&&hours>=0&&hours<=new Date(Date.UTC(+month.slice(0,4),+month.slice(5),0)).getUTCDate()*24&&Number(hours.toFixed(2))===hours))return json({error:"Check employee and monthly hours."},400,cors);
+ if(hours===null)delete saved[id];else saved[id]={name:member.name,hours};
+ }
+ const result=await staffPingPatch(env,doc,{entries:JSON.stringify(saved)},path);
+ return result?json({version:result.updateTime},200,cors):conflict();
+ }
+ for(const [id,x] of Object.entries(saved))if(!team.some(m=>m.id===id))team.push({...x,id,former:true});
+ async function rows(collectionId,fields,filter,value){
+ const q={from:[{collectionId}],select:{fields:fields.map(fieldPath=>({fieldPath}))}};
+ if(filter)q.where={fieldFilter:{field:{fieldPath:filter},op:"EQUAL",value:{stringValue:value}}};
+ const r=await fetch(firestoreRoot+":runQuery",{method:"POST",headers:{Authorization:"Bearer "+await firebaseToken(env),"Content-Type":"application/json"},body:JSON.stringify({structuredQuery:q})});
+ if(!r.ok)throw Error("Dashboard query failed "+r.status);
+ return (await r.json()).filter(d=>d.document).map(d=>fromFields(d.document.fields));
+ }
+ const [apps,requests,sales,catalog]=await Promise.all([rows("applications",["status","archived"],"businessId","digital-den"),rows(RESTOCK_COLLECTION,["status","item"]),rows(ANNOUNCEMENT_COLLECTION,["title","type","expiresAt"],"status","published"),inventory.get(env)]);
+ return json({team,version,items:catalog.state.items,pending:apps.filter(a=>!a.archived&&(!a.status||a.status==="pending")).length,requests:requests.filter(r=>["pending","approved"].includes(r.status)),sales:sales.filter(s=>s.type==="sale"&&Date.parse(s.expiresAt)>Date.now())},200,cors)
+}
+async function inventoryInteractionReply(i,content,components=[]){
+ const response=await fetch("https://discord.com/api/v10/webhooks/"+i.application_id+"/"+i.token+"/messages/@original",{method:"PATCH",headers:{"Content-Type":"application/json"},body:JSON.stringify({content,components,allowed_mentions:{parse:[]}})});
  if(!response.ok)console.error("Inventory interaction reply",response.status);
 }
 
@@ -992,26 +1041,33 @@ async function restockInteraction(request,env,ctx) {
  if(i.guild_id!==env.DISCORD_GUILD_ID||i.channel_id!==RESTOCK_CHANNEL)return restockReply(restockMessage("This feature is only available in the Restock channel."));
  const id=i.data?.custom_id||"";
  if(i.type===3&&id==="restock:open"){
-  return restockReply({type:9,data:{custom_id:"restock:submit",title:"Request Restock",components:[{type:1,components:[{type:4,custom_id:"item",label:"Item to restock",style:1,min_length:1,max_length:120,required:true,placeholder:"e.g. Laptops"}]},{type:1,components:[{type:4,custom_id:"remaining",label:"Current remaining stock",style:1,min_length:1,max_length:7,required:true,placeholder:"e.g. 3"}]}]}});
+ ctx.waitUntil((async()=>{
+ try{
+ if(!await inventory.permitted(env,i))return inventoryInteractionReply(i,"Staff only.");
+ const {state}=await inventory.get(env);
+ const options=state.items.sort((a,b)=>a.name.localeCompare(b.name)).map(p=>({label:p.name,value:p.id}));
+ if(!options.length)return inventoryInteractionReply(i,"No products configured.");
+ await inventoryInteractionReply(i,"Which product did you count?",[{type:1,components:[{type:3,custom_id:"restock:choose",placeholder:"Choose a product",options}]}])
+ }catch{await inventoryInteractionReply(i,"Unable to load stock. Try again.")}
+ })());return restockReply({type:5,data:{flags:64}});
  }
- if(i.type===5&&id==="restock:submit"){
-  const values=Object.fromEntries((i.data.components||[]).flatMap(row=>row.components||[]).map(x=>[x.custom_id,x.value?.trim()]));
-  const item=values.item;
-  if(!item||item.length>120)return restockReply(restockMessage("Enter a valid item name."));
-  ctx.waitUntil((async()=>{
-   let messageText;
-   try{
-    if(!await inventory.permitted(env,i))throw Error("Only staff can submit restock requests.");
-    const requestId=String(i.id),record={item,requester:restockUser(i),status:"pending",createdAt:new Date().toISOString(),messageId:""};
-    const current=await inventory.get(env);
-    let entry=record;
-    if(current.state.items.length&&values.remaining!==undefined){
-     quantity(values.remaining);
-     const updated=await inventory.report(env,{item,remaining:values.remaining,record,requestId,actor:record.requester});
-     if(updated)entry=updated;
-     else {entry={...record,reportedQuantity:String(quantity(values.remaining))};await restockFirestore(env,requestId,"PATCH",entry)}
-    }else{if(values.remaining!==undefined)entry={...record,reportedQuantity:String(quantity(values.remaining))};await restockFirestore(env,requestId,"PATCH",entry)}
-    const msg=await discordAnnouncement(env,"restock","","POST",{content:"<@&"+RESTOCK_MANAGER_ROLE+"> New restock request",embeds:restockEmbed(entry),components:restockButtons(requestId,"pending"),allowed_mentions:{parse:[],roles:[RESTOCK_MANAGER_ROLE]}});
+ if(i.type===3&&id==="restock:choose"){
+ const key=i.data.values?.[0];
+ if(!/^[\w-]{1,70}$/.test(key||""))return restockReply(restockMessage("Choose a product again."));
+ const label=i.message?.components?.[0]?.components?.[0]?.options?.find(o=>o.value===key)?.label||"Request restock";
+ return restockReply({type:9,data:{custom_id:"restock:submit:"+key,title:label.slice(0,45),components:[{type:1,components:[{type:4,custom_id:"remaining",label:"Current remaining stock",style:1,min_length:1,max_length:7,required:true,placeholder:"Enter 0 if sold out"}]}]}});
+ }
+ if(i.type===5&&/^restock:submit:[\w-]{1,70}$/.test(id)){
+ const productId=id.slice("restock:submit:".length),remaining=i.data.components?.[0]?.components?.[0]?.value?.trim();
+ if(!/^\d{1,7}$/.test(remaining||""))return restockReply(restockMessage("Enter a whole count from 0 to 9,999,999."));
+ ctx.waitUntil((async()=>{
+ let messageText;
+ try{
+ if(!await inventory.permitted(env,i))throw Error("Only staff can submit restock requests.");
+ const requestId=String(i.id),record={requester:restockUser(i),status:"pending",createdAt:new Date().toISOString(),messageId:""};
+ const entry=await inventory.report(env,{productId,remaining,record,requestId,actor:record.requester});
+ const msg=await discordAnnouncement(env,"restock","","POST",{content:"<@&"+mgId+"> New restock request",embeds:restockEmbed(entry),components:restockButtons(requestId,"pending"),allowed_mentions:{parse:[],roles:[mgId]}});
+ warnLater(env,ctx,productId);
     entry.messageId=msg.id;await restockFirestore(env,requestId,"PATCH",entry);
     messageText="Restock request submitted.";
     if(entry.inventoryProductId){try{const result=await inventory.sync(env);if(!result.ok)messageText+=" Stock saved; Discord list update pending."}catch{messageText+=" Stock saved; Discord list update pending."}}
@@ -1037,7 +1093,7 @@ async function restockInteraction(request,env,ctx) {
     const next={...record,status:"restocked",restockedQuantity:String(amount),handledBy:restockUser(i),updatedAt:new Date().toISOString()};
     const updated=await inventory.report(env,{productId:record.inventoryProductId||undefined,item:record.item,remaining:amount,record:next,requestId,requestDoc:doc,completion:true});
     if(!updated)await restockFirestore(env,requestId,"PATCH",next);
-    messageText="Restock completed.";
+    messageText="Restock completed.";if(updated)warnLater(env,ctx);
     try{await discordAnnouncement(env,"restock",messageId,"DELETE")}catch{messageText+=" The completed request message could not be removed."}
     if(updated){try{const result=await inventory.sync(env);if(!result.ok)messageText+=" Stock saved; Discord list update pending."}catch{messageText+=" Stock saved; Discord list update pending."}}
    }catch(e){console.error("Inventory restock complete",e.message);messageText="Could not complete restock. "+e.message}
@@ -1134,7 +1190,7 @@ async function postRestockPanel(env) {
 }
 
 export default {
- async scheduled(event,env,ctx){ctx.waitUntil(syncManagementPing(env).catch(e=>console.error("Management ping sync",e.message)));ctx.waitUntil(loaTick(env));ctx.waitUntil(inventory.syncIfNeeded(env).catch(e=>console.error("Inventory sync retry",e.message)));ctx.waitUntil(syncStaffPing(env).then(()=>saleAnnouncementTick(env)).catch(e=>console.error("Staff sale schedule",e.message)))},
+ async scheduled(event,env,ctx){warnLater(env,ctx);ctx.waitUntil(syncManagementPing(env).catch(e=>console.error("Management ping sync",e.message)));ctx.waitUntil(loaTick(env));ctx.waitUntil(inventory.syncIfNeeded(env).catch(e=>console.error("Inventory sync retry",e.message)));ctx.waitUntil(syncStaffPing(env).then(()=>saleAnnouncementTick(env)).catch(e=>console.error("Staff sale schedule",e.message)))},
  async fetch(request,env,ctx) {
   const url=new URL(request.url),origin=request.headers.get("Origin");
   const remingtonOrigin="https://remington.stucklevel75.com";
@@ -1147,6 +1203,12 @@ export default {
   if(url.pathname==="/discord/interactions"&&request.method==="POST")return restockInteraction(request,env,ctx);
   if(url.pathname==="/")return new Response("Digital Den Discord verification service is running.");
   if(!env.DISCORD_CLIENT_ID||!env.DISCORD_CLIENT_SECRET||!env.DISCORD_GUILD_ID||!env.SESSION_SIGNING_SECRET||!env.FIREBASE_SERVICE_ACCOUNT)return json({error:"Service not configured"},503);
+  if(url.pathname==="/admin/management"){
+   if(!adminOriginAllowed)return json({error:"Invalid origin"},403,cors);
+   if(request.method==="OPTIONS")return new Response(null,{status:204,headers:cors});
+   if(!["GET","POST"].includes(request.method))return json({error:"Unsupported method"},405,cors);
+   try{return await opsView(env,request,url,cors)}catch(e){console.error("Dashboard",e.message);return json({error:"Dashboard unavailable. Refresh to retry."},503,cors)}
+  }
   if(url.pathname==="/admin/inventory"&&["GET","POST"].includes(request.method)){
    if(!adminOriginAllowed)return json({error:"Invalid origin"},403,cors);
    const authorization=request.headers.get("Authorization")||"";
@@ -1155,7 +1217,7 @@ export default {
     if(request.method==="GET")return json((await inventory.get(env)).state,200,cors);
     const body=await request.json();
     if(body.action==="sync"){const state=await inventory.autoConfigure(env);const result=await inventory.sync(env);return json({...result,state},result.ok?200:409,cors)}
-    const state=await inventory.save(env,body);
+    const state=await inventory.save(env,body);warnLater(env,ctx);
     let syncResult;try{syncResult=await inventory.sync(env)}catch(e){syncResult={ok:false,error:e.message}}
     return json({state,sync:syncResult},200,cors);
    }catch(e){return json({error:e.message},400,cors)}
