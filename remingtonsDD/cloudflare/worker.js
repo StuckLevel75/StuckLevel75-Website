@@ -856,15 +856,32 @@ async function loaTick(env){
 }
 
 const mgId="1583392372417372201";
+const stockAlertChannel="1581943283905732701";
+async function validateAlertChannel(env){
+ const base="/guilds/"+env.DISCORD_GUILD_ID;
+ const [guild,roles,channels,bot]=await Promise.all([base,base+"/roles",base+"/channels","/users/@me"].map(p=>loaAPI(env,p)));
+ const channel=channels.find(c=>c.id===stockAlertChannel&&c.type===0);
+ if(!channel)throw Error("Stock alert channel missing or inaccessible.");
+ const rules=channel.permission_overwrites||[],all=rules.find(p=>p.type===0&&p.id===env.DISCORD_GUILD_ID);
+ if(!(BigInt(all?.deny||0)&1024n))throw Error("Stock alert channel must deny everyone view.");
+ const allowed=staffPositionIds(roles);allowed.add(mgId);
+ for(const p of rules){
+  if(!(BigInt(p.allow||0)&1024n))continue;
+  if(p.type===0&&(allowed.has(p.id)||roles.some(r=>r.id===p.id&&r.managed&&r.tags?.bot_id===bot.id)))continue;
+  if(p.type===1&&[bot.id,guild.owner_id].includes(p.id))continue;
+  throw Error("Unverified stock alert viewer.");
+ }
+}
 async function warnings(env,skip){
  const path=firestoreRoot+"/digitalDenDiscordConfig/stockWarnings",doc=await staffPingDocument(env,path),prev=JSON.parse(doc?.fields?.levels?.stringValue||"{}"),{state}=await inventory.get(env);
  const levels=Object.fromEntries(state.items.map(p=>[p.id,p.quantity===null?0:p.quantity===0?2:p.quantity<=p.low?1:0]));
+ if(!skip&&Date.now()<Date.parse("2026-12-20T10:12:00Z")){try{await validateAlertChannel(env);console.log("Alert channel privacy verified")}catch(e){console.error("Alert channel review",e.message)}}
  if(doc&&JSON.stringify(prev)===JSON.stringify(levels))return;
  const low=state.items.filter(p=>doc&&p.id!==skip&&levels[p.id]>(prev[p.id]||0));
- if(low.length)await inventory.channels(env,state);
+ if(low.length)await validateAlertChannel(env);
  const claim=await staffPingPatch(env,doc,{levels:JSON.stringify(levels)},path);
  if(!claim||!low.length)return;
- try{await loaAPI(env,"/channels/"+state.staffChannel+"/messages","POST",{content:"<@&"+mgId+"> Stock alert",embeds:[{title:"Restock needed",color:0xf39c32,description:low.map(p=>(p.quantity?"🟠 ":"🔴 ")+p.name+" — "+p.quantity+" left (minimum "+p.low+")").join("\n")}],allowed_mentions:{parse:[],roles:[mgId]}})}
+ try{await loaAPI(env,"/channels/"+stockAlertChannel+"/messages","POST",{content:"<@&"+mgId+"> Stock alert",embeds:[{title:"Restock needed",color:0xf39c32,description:low.map(p=>(p.quantity?"🟠 ":"🔴 ")+p.name+" — "+p.quantity+" left (minimum "+p.low+")").join("\n")}],allowed_mentions:{parse:[],roles:[mgId]}})}
  catch(e){await staffPingPatch(env,claim,{levels:JSON.stringify(prev)},path);throw e}
 }
 function warnLater(env,ctx,skip){ctx.waitUntil(warnings(env,skip).catch(e=>console.error("Stock warning",e.message)))}
