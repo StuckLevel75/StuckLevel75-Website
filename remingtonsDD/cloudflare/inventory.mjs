@@ -86,6 +86,18 @@ export function makeInventory({firebaseToken,firestoreRoot,discord,staffRoleName
  }
  async function save(env,input){
   const {doc,state}=await get(env);
+  if(input.action==="stockBatch"){
+   const changes=input.changes;
+   if(!Array.isArray(changes)||!changes.length||changes.length>25)throw Error("Invalid stock batch.");
+   const updates=new Map(),now=new Date().toISOString();
+   for(const c of changes){
+    const p=state.items.find(x=>x.id===c?.id);
+    if(!p||updates.has(p.id)||c.expectedQuantity!==(p.quantity??null)||c.expectedReportedAt!==(p.reportedAt??null))throw Error("Inventory changed or could not be saved. Refresh and retry.");
+    updates.set(p.id,{...p,quantity:quantity(c.quantity),reportedAt:now});
+   }
+   const next={...state,items:state.items.map(p=>updates.get(p.id)||p)};
+   await commit(env,[write(path,next,doc)]);return next;
+  }
   if(input.action==="configure"){
    const staffChannel=String(input.staffChannel||""),publicChannel=String(input.publicChannel||"");
    if(!/^\d{17,22}$/.test(staffChannel)||!/^\d{17,22}$/.test(publicChannel))throw Error("Enter the two Discord channel IDs.");
